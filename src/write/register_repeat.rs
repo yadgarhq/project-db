@@ -33,8 +33,10 @@ use crate::sql::internal;
 ///
 /// **A PLAIN READ, AND RIGHT ONLY AT READ COMMITTED.** `register` calls it a
 /// second time after losing an INSERT race, when the row it must find was
-/// committed after this transaction's first read; at REPEATABLE READ that read
-/// fails with `ER_CHECKREAD` (ADR-1758, `Pooled::begin_read_committed`).
+/// committed after this transaction's first read. At REPEATABLE READ that read
+/// does not fail: measured on MariaDB 11.8, it silently answers from the
+/// transaction's old snapshot, finds no row, and `register` answers a wrong
+/// `ALREADY_EXISTS` (ADR-1758, `Pooled::begin_read_committed`).
 ///
 /// The timestamps are absent for the reason `meta_of` gives, so a repeat and
 /// the first registration answer with the same `Meta`.

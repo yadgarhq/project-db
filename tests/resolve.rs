@@ -31,9 +31,11 @@ async fn a_registered_path_resolves_to_itself_and_is_exact() {
 /// the shouted spelling. A byte comparison of the row's path against the
 /// caller's then reports `exact: false` on a row the engine matched EXACTLY,
 /// which is a dead end rather than a cosmetic wrong answer: the caller surfaces
-/// `exact: false` as a D39 notice naming the id to register, and
-/// `RegisterProject` answers `ALREADY_EXISTS` on the same unique index. A loop
-/// with no exit.
+/// `exact: false` as a D39 notice naming the id to register, and registering it
+/// changes nothing — on the same unique index `RegisterProject` answers an own
+/// private path OK with the stored row and refuses an org path with
+/// `FAILED_PRECONDITION`. The next resolve raises the same notice. A loop with
+/// no exit.
 ///
 /// **THE LOAD-BEARING ASSERTION RELATES THE TWO SPELLINGS TO EACH OTHER**
 /// rather than each to a constant. They are one key in the store, so whatever

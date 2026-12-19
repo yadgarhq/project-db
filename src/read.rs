@@ -118,9 +118,10 @@ impl ProjectDb {
         //
         // THAT WRONG ANSWER IS A DEAD END RATHER THAN A COSMETIC DEFECT. The
         // caller surfaces `exact: false` as a D39 notice naming the id to
-        // register (D52), and `RegisterProject` answers `ALREADY_EXISTS` on the
-        // same `uq_project_path` that just matched — so the notice instructs an
-        // operator to perform the one action the store refuses, for ever.
+        // register (D52), and registering it changes nothing: `RegisterProject`
+        // answers an own private path OK with the row this matched (ADR-1767)
+        // and an org path `FAILED_PRECONDITION` (ADR-0936), so the notice
+        // returns on the next resolve, for ever.
         //
         // The fold is exactly as wide as the engine's and no wider: `validate`
         // admits only `[A-Za-z0-9._-]`, and within that alphabet ASCII case is

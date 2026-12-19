@@ -125,7 +125,13 @@ async fn a_repeat_under_a_new_key_answers_with_the_stored_row() {
 /// **TWO CONCURRENT REGISTRATIONS BY THE OWNER ARE ONE PROJECT, AND BOTH
 /// SUCCEED.** Whichever loses the INSERT race on `uq_project_path` finds the
 /// winner's row in its own transaction and answers with it (ADR-1767). At
-/// REPEATABLE READ that second read would fail with `ER_CHECKREAD` (ADR-1758).
+/// REPEATABLE READ that second read silently answers from the transaction's old
+/// snapshot, finds no row, and the loser gets a wrong `ALREADY_EXISTS` — measured
+/// on MariaDB 11.8 (ADR-1758).
+///
+/// A SMOKE TEST OF TWO REAL WRITERS, NOT THE PIN. Whether a round's loser
+/// reaches the re-read depends on timing; the forced interleaving in
+/// `tests/register_repeat.rs` is what pins it.
 #[tokio::test]
 async fn concurrent_repeats_by_the_owner_both_answer_with_one_row() {
     let w = world("project_db_registry_repeat_race").await;

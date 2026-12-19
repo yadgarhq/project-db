@@ -96,12 +96,15 @@ impl Pooled {
     /// Open a transaction at READ COMMITTED on this connection.
     ///
     /// **A TRANSACTION THAT READS AFTER IT HAS READ NEEDS THIS (ADR-1758).**
-    /// The server default is REPEATABLE READ, and MariaDB 11.8 ships
-    /// `innodb_snapshot_isolation=ON`: once a transaction has taken its
-    /// snapshot, a later read of a row another transaction committed since
-    /// fails with `ER_CHECKREAD` (1020) instead of answering. READ COMMITTED
-    /// takes a fresh snapshot per statement, so a read after the first one sees
-    /// what is committed now.
+    /// The server default is REPEATABLE READ: once a transaction has taken its
+    /// snapshot, a later plain read of a row another transaction committed
+    /// since does not see that row. Measured on MariaDB 11.8 for `register`'s
+    /// re-read after a duplicate-key INSERT, the read raises no error; it
+    /// silently answers from the old snapshot, with no row. (What fails with
+    /// `ER_CHECKREAD` (1020) under the shipped `innodb_snapshot_isolation=ON`
+    /// is a WRITE to a row changed since the snapshot; `tests/touch.rs`
+    /// measures that one.) READ COMMITTED takes a fresh snapshot per statement,
+    /// so a read after the first one sees what is committed now.
     ///
     /// `SET TRANSACTION` without `SESSION` binds the NEXT transaction only, so
     /// nothing outlives it on the pooled connection. The connection is ARMED
