@@ -131,10 +131,12 @@ async fn replay<T: Message + Default>(
     key: &str,
     fingerprint: &[u8; 32],
 ) -> Result<Claimed<T>, Status> {
-    // `FOR UPDATE`, and it is not about locking. A plain SELECT here reads this
-    // transaction's snapshot, which was taken before the row the other writer
-    // just committed — so it would find nothing and the replay would look like a
-    // fresh key. A locking read always sees the latest committed version.
+    // `FOR UPDATE`, and it is not about locking. At REPEATABLE READ a plain
+    // SELECT here reads this transaction's snapshot, which can predate the row
+    // the other writer just committed — so it would find nothing and the replay
+    // would look like a fresh key. At READ COMMITTED a plain SELECT would see
+    // it, but this function must not depend on its caller's level. A locking
+    // read sees the latest committed version at either level.
     let row: (String, Vec<u8>, Vec<u8>) = sqlx::query_as(
         "SELECT rpc, response, request_fingerprint FROM project_write
           WHERE project_id = ? AND user_id = ? AND idem_key = ?

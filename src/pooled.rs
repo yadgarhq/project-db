@@ -93,6 +93,42 @@ impl Pooled {
         Ok(tx)
     }
 
+    /// Open a transaction at READ COMMITTED on this connection.
+    ///
+    /// **A TRANSACTION THAT READS AFTER IT HAS READ NEEDS THIS (ADR-1758).**
+    /// The server default is REPEATABLE READ: once a transaction has taken its
+    /// snapshot, a later plain read of a row another transaction committed
+    /// since does not see that row. Measured on MariaDB 11.8 for `register`'s
+    /// re-read after a duplicate-key INSERT, the read raises no error; it
+    /// silently answers from the old snapshot, with no row. (What fails with
+    /// `ER_CHECKREAD` (1020) under the shipped `innodb_snapshot_isolation=ON`
+    /// is a WRITE to a row changed since the snapshot; `tests/touch.rs`
+    /// measures that one.) READ COMMITTED takes a fresh snapshot per statement,
+    /// so a read after the first one sees what is committed now.
+    ///
+    /// `SET TRANSACTION` without `SESSION` binds the NEXT transaction only, so
+    /// nothing outlives it on the pooled connection. The connection is ARMED
+    /// across both statements, for the reason [`Pooled::begin`] gives: a
+    /// handler dropped between them would otherwise hand the next borrower a
+    /// connection whose next transaction runs at a level it never asked for.
+    ///
+    /// # Errors
+    ///
+    /// What `sql::internal` makes of a failed `SET TRANSACTION` or `BEGIN`.
+    pub async fn begin_read_committed(&mut self) -> Result<Transaction<'_, MySql>, Status> {
+        let Self { conn, armed } = self;
+        *armed = true;
+        sqlx::Executor::execute(
+            &mut **conn,
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED",
+        )
+        .await
+        .map_err(internal)?;
+        let tx = sqlx::Acquire::begin(&mut **conn).await.map_err(internal)?;
+        *armed = false;
+        Ok(tx)
+    }
+
     /// The connection, for a read that needs no transaction.
     pub fn conn(&mut self) -> &mut MySqlConnection {
         &mut self.conn

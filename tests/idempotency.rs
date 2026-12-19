@@ -13,6 +13,8 @@ const KEY: &str = "okapi-3f19-idem";
 /// so a D9 case has to be about a path it will register.
 const A: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/alpha";
 const B: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/bravo";
+/// A private path under [`U1`]'s segment that is only ever a former path.
+const C: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/charlie";
 /// A private path under [`U2`]'s own account segment, for the test that
 /// registers as [`U2`]: a registrant names only its own segment (ADR-0954).
 const B_U2: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc2/bravo";
@@ -120,24 +122,61 @@ async fn a_keyless_write_is_not_deduplicated_against_other_keyless_writes() {
 
 /// A write that FAILS leaves no claim, which is what keeps its retry a fresh
 /// attempt rather than a replay of something that never happened.
+///
+/// **THE FAILURE IS A FORMER PATH**, which still answers `ALREADY_EXISTS`. A
+/// repeat of the caller's own registered path is no longer a failure at all
+/// (ADR-1767), so it cannot be the write that fails here.
 #[tokio::test]
 async fn a_failed_write_leaves_no_claim_behind() {
     let w = world("project_db_idem_failed").await;
-    w.register(A).await;
+    let id = w.register(A).await;
+    w.seed_alias(C, &id).await;
 
-    // Refused: A is already registered.
+    // Refused: C is a former path of A's project.
     let err = w
-        .register_as(A, "second claim", U1, Some(KEY))
+        .register_as(C, "second claim", U1, Some(KEY))
         .await
-        .expect_err("already exists");
+        .expect_err("a former path is taken");
     assert_eq!(err.code(), tonic::Code::AlreadyExists);
 
     // THE SAME KEY, now for a request that can succeed. Had the failed attempt
-    // committed its claim, this would replay a response that was never produced.
+    // committed its claim, this would refuse it as a differing request.
     w.register_as(B, "Bravo", U1, Some(KEY))
         .await
         .expect("the key is free because nothing was recorded under it");
     assert_eq!(w.list("").await.len(), 2);
+}
+
+/// A repeat by the owner of a row registered WITHOUT a key, sent under a key:
+/// the first delivery is answered with the stored row, and the second delivery
+/// of the same request replays that answer (D9, ADR-1767).
+#[tokio::test]
+async fn a_repeat_under_a_key_replays_its_own_answer() {
+    let w = world("project_db_idem_repeat_replay").await;
+    let first = w
+        .try_register(A, "Alpha")
+        .await
+        .expect("register")
+        .meta
+        .expect("meta");
+
+    let repeat = w
+        .register_as(A, "Alpha again", U1, Some(KEY))
+        .await
+        .expect("a repeat by the owner")
+        .meta
+        .expect("meta");
+    let replay = w
+        .register_as(A, "Alpha again", U1, Some(KEY))
+        .await
+        .expect("the same key and payload replays")
+        .meta
+        .expect("meta");
+
+    assert_eq!(repeat, first);
+    assert_eq!(replay, first);
+    assert_eq!(w.get(A).await.expect("get").display_name, "Alpha");
+    assert_eq!(w.list("").await.len(), 1);
 }
 
 /// KNOWN-ANSWER, ON THE STORAGE ENCODING. `src/idem.rs` pins the digest of a

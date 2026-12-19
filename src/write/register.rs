@@ -16,6 +16,7 @@ use crate::pb::yadgar::project::v1::*;
 use crate::pooled::Pooled;
 use crate::service::{ProjectDb, REGISTER_CALLER};
 use crate::sql::{internal, scope_of};
+use crate::write::register_repeat::{answer, own_row};
 
 /// The width of `project.display_name`, IN CHARACTERS, because that is what
 /// stores it.
@@ -136,7 +137,10 @@ impl ProjectDb {
         let class = Class::of(&req.path, &scope.user_id, &req.source_repo)?;
 
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
-        let mut tx = conn.begin().await?;
+        // READ COMMITTED, because a lost INSERT race below reads a row committed
+        // after this transaction's first read (ADR-1758; see
+        // `Pooled::begin_read_committed`). The claim stays the first statement.
+        let mut tx = conn.begin_read_committed().await?;
         if let Claimed::Replay(original) = idem::claim(
             &mut tx,
             scope,
@@ -148,6 +152,11 @@ impl ProjectDb {
         {
             tx.rollback().await.map_err(internal)?;
             return Ok(original);
+        }
+
+        // THE CALLER'S OWN ROW IS A REPEAT, answered with that row (ADR-1767).
+        if let Some(meta) = own_row(&mut tx, &req.path, &scope.user_id).await? {
+            return answer(tx, scope, req.idempotency.as_ref(), meta).await;
         }
 
         // A PATH THAT IS ALREADY A FORMER PATH IS TAKEN. Registering there would
@@ -165,48 +174,62 @@ impl ProjectDb {
         // UUIDv7: time-ordered, so keyset pagination and index locality behave
         // (D42). The URN is what leaves this service; the raw uuid never does.
         let id = format!("yadgar:project:{}", uuid::Uuid::now_v7());
-        let inserted = sqlx::query(
-            "INSERT INTO project
-               (id, version, path, display_name, status, source_repo, owner_user_id, visibility,
-                created_by, updated_by)
-             VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&id)
-        .bind(&req.path)
-        .bind(&req.display_name)
-        // ACTIVE, assigned. `RegisterProjectRequest` carries no status field, so
-        // there is nothing here a caller could have asked for and been refused.
-        .bind(ProjectStatus::Active as i8)
-        .bind(None::<&str>) // `source_repo`: a private row carries an owner instead.
-        .bind(&class.owner_user_id)
-        .bind(class.visibility)
-        .bind(&scope.user_id)
-        .bind(&scope.user_id)
-        .execute(&mut *tx)
-        .await;
-
-        if let Err(e) = inserted {
-            tx.rollback().await.map_err(internal)?;
+        if let Err(e) = insert(&mut tx, &id, &req, &class, &scope.user_id).await {
             // `uq_project_path` is the only unique index on this table, so a
             // duplicate here is one thing and can be named. It is the ENGINE
             // rather than a check that decides it, which is what makes the
             // answer right under two concurrent registrations of one path.
             if matches!(&e, sqlx::Error::Database(db) if db.is_unique_violation()) {
+                // A LOST RACE WITH THE OWNER'S OWN CONCURRENT REGISTRATION is a
+                // repeat too, so look again before refusing — in this same
+                // transaction, which READ COMMITTED lets see the winner's row.
+                if let Some(meta) = own_row(&mut tx, &req.path, &scope.user_id).await? {
+                    return answer(tx, scope, req.idempotency.as_ref(), meta).await;
+                }
+                tx.rollback().await.map_err(internal)?;
                 return Err(Status::already_exists(format!(
                     "a project is already registered at {:?}",
                     req.path
                 )));
             }
+            tx.rollback().await.map_err(internal)?;
             return Err(internal(e));
         }
 
-        let response = RegisterProjectResponse {
-            meta: Some(meta_of(&id, 1, &req.path, &scope.user_id)),
-        };
-        idem::record(&mut tx, scope, req.idempotency.as_ref(), &response).await?;
-        tx.commit().await.map_err(internal)?;
-        Ok(response)
+        let meta = meta_of(&id, 1, &req.path, &scope.user_id);
+        answer(tx, scope, req.idempotency.as_ref(), meta).await
     }
+}
+
+/// The one `INSERT` a registration makes: version 1, ACTIVE, the class columns
+/// [`Class::of`] decided, and `actor` as both audit columns.
+async fn insert(
+    tx: &mut Transaction<'_, MySql>,
+    id: &str,
+    req: &RegisterProjectRequest,
+    class: &Class,
+    actor: &str,
+) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "INSERT INTO project
+           (id, version, path, display_name, status, source_repo, owner_user_id, visibility,
+            created_by, updated_by)
+         VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(&req.path)
+    .bind(&req.display_name)
+    // ACTIVE, assigned. `RegisterProjectRequest` carries no status field, so
+    // there is nothing here a caller could have asked for and been refused.
+    .bind(ProjectStatus::Active as i8)
+    .bind(None::<&str>) // `source_repo`: a private row carries an owner instead.
+    .bind(&class.owner_user_id)
+    .bind(class.visibility)
+    .bind(actor)
+    .bind(actor)
+    .execute(&mut **tx)
+    .await
+    .map(|_| ())
 }
 
 /// The class columns a PRIVATE registration lands with — the only class this

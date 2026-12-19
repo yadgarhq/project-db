@@ -4,6 +4,7 @@
 mod support;
 use support::*;
 
+use yadgar_project_db::pb::yadgar::common::v1::Visibility;
 use yadgar_project_db::pb::yadgar::project::v1::ProjectStatus;
 
 /// PRIVATE-CLASS paths, shadowing the fixture's org-class `A` and `B`, and
@@ -59,16 +60,92 @@ async fn a_registration_is_active_in_the_column_and_at_version_one() {
     );
 }
 
+/// **ONE PATH IS ONE PROJECT, AND A REPEAT BY ITS OWNER IS ANSWERED WITH IT**
+/// (ADR-1767, ADR-1769). The second registration of the caller's own private
+/// path is not a second claim on it: it returns the stored row's `Meta`, and
+/// writes nothing. The stored row wins over whatever the repeat carried.
 #[tokio::test]
 async fn one_path_is_one_project() {
     let w = world("project_db_registry_duplicate").await;
-    w.register(A).await;
+    let first = w
+        .try_register(A, "Alpha")
+        .await
+        .expect("register")
+        .meta
+        .expect("meta");
 
-    let err = w
+    let repeat = w
         .try_register(A, "a second claim on one path")
         .await
-        .expect_err("two rows claiming one path is the split-corpus failure");
-    assert_eq!(err.code(), tonic::Code::AlreadyExists);
+        .expect("a repeat by the owner answers with the owner's row")
+        .meta
+        .expect("meta");
+
+    assert_eq!(
+        repeat, first,
+        "the repeat answers with the stored row's Meta"
+    );
+    assert_eq!(w.stored_version(A).await, 1, "a repeat writes nothing");
+    assert_eq!(
+        w.get(A).await.expect("get").display_name,
+        "Alpha",
+        "the stored display_name wins over the repeat's"
+    );
+    assert_eq!(
+        w.list("").await.len(),
+        1,
+        "two rows on one path is the split corpus"
+    );
+}
+
+/// A repeat under a NEW idempotency key is a repeat all the same: the key
+/// decides replay, and the row decides the answer.
+#[tokio::test]
+async fn a_repeat_under_a_new_key_answers_with_the_stored_row() {
+    let w = world("project_db_registry_repeat_new_key").await;
+    let first = w
+        .register_as(A, "Alpha", U1, Some("key-one"))
+        .await
+        .expect("register")
+        .meta
+        .expect("meta");
+
+    let repeat = w
+        .register_as(A, "Alpha, renamed by nobody", U1, Some("key-two"))
+        .await
+        .expect("a repeat under a new key answers with the stored row")
+        .meta
+        .expect("meta");
+
+    assert_eq!(repeat, first);
+    assert_eq!(w.get(A).await.expect("get").display_name, "Alpha");
+    assert_eq!(w.list("").await.len(), 1);
+}
+
+/// **TWO CONCURRENT REGISTRATIONS BY THE OWNER ARE ONE PROJECT, AND BOTH
+/// SUCCEED.** Whichever loses the INSERT race on `uq_project_path` finds the
+/// winner's row in its own transaction and answers with it (ADR-1767). At
+/// REPEATABLE READ that second read silently answers from the transaction's old
+/// snapshot, finds no row, and the loser gets a wrong `ALREADY_EXISTS` — measured
+/// on MariaDB 11.8 (ADR-1758).
+///
+/// A SMOKE TEST OF TWO REAL WRITERS, NOT THE PIN. Whether a round's loser
+/// reaches the re-read depends on timing; the forced interleaving in
+/// `tests/register_repeat.rs` is what pins it.
+#[tokio::test]
+async fn concurrent_repeats_by_the_owner_both_answer_with_one_row() {
+    let w = world("project_db_registry_repeat_race").await;
+    for round in 0..8 {
+        let path = format!("{A}-{round}");
+        let (one, two) = tokio::join!(
+            w.register_as(&path, "one", U1, None),
+            w.register_as(&path, "two", U1, None),
+        );
+        let one = one.expect("the first of two concurrent repeats").meta;
+        let two = two.expect("the second of two concurrent repeats").meta;
+        assert_eq!(one, two, "both answers name the one stored row");
+    }
+    assert_eq!(w.list("").await.len(), 8);
 }
 
 /// **THE COLLATION IS PINNED IN THE SCHEMA, so this is a property of the store
@@ -85,7 +162,7 @@ async fn one_path_is_one_project() {
 #[tokio::test]
 async fn two_ascii_case_spellings_of_one_path_are_one_row_in_the_store() {
     let w = world("project_db_registry_case_folds").await;
-    w.register(A).await;
+    let id = w.register(A).await;
 
     // ONLY THE TAIL IS SHOUTED. `local/<account>/` must be spelled exactly for
     // `RegisterProject` to reach the INSERT at all (ADR-0954, `tests/account.rs`),
@@ -93,11 +170,40 @@ async fn two_ascii_case_spellings_of_one_path_are_one_row_in_the_store() {
     // account are free to differ in case, and that is what this measures.
     let shouted = format!("local/{U1_SEG}/ALPHA");
     assert!(shouted.eq_ignore_ascii_case(A) && shouted != A);
-    let err = w
+    // A REPEAT BY THE OWNER (ADR-1767): the column's collation finds the one
+    // row, and the answer carries the STORED spelling, not the request's.
+    let meta = w
         .try_register(&shouted, "the same path, shouted")
         .await
-        .expect_err("uq_project_path holds one slot for every ASCII-case spelling");
-    assert_eq!(err.code(), tonic::Code::AlreadyExists);
+        .expect("the owner's repeat in another spelling answers with the stored row")
+        .meta
+        .expect("meta");
+    assert_eq!(meta.id, id);
+    assert_eq!(meta.project_id, A, "the stored spelling wins");
+    assert_eq!(w.list("").await.len(), 1);
+
+    // AND THE INDEX ITSELF, which the lookup above only agrees with: a second
+    // row in the shouted spelling, written past the rpc, is refused by
+    // `uq_project_path`.
+    let dup = sqlx::query(
+        "INSERT INTO project
+           (id, version, path, display_name, status, source_repo, owner_user_id, visibility,
+            created_by, updated_by)
+         VALUES ('yadgar:project:shouted', 1, ?, '', ?, NULL, ?, ?, ?, ?)",
+    )
+    .bind(&shouted)
+    .bind(ProjectStatus::Active as i8)
+    .bind(U1)
+    .bind(Visibility::Private as i8)
+    .bind(U1)
+    .bind(U1)
+    .execute(&w.pool)
+    .await
+    .expect_err("uq_project_path holds one slot for every ASCII-case spelling");
+    assert!(
+        matches!(&dup, sqlx::Error::Database(db) if db.is_unique_violation()),
+        "{dup:?}"
+    );
     assert_eq!(w.list("").await.len(), 1);
 }
 
