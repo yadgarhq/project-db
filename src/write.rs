@@ -71,6 +71,7 @@ use crate::service::ProjectDb;
 
 mod grants;
 mod register;
+mod register_repeat;
 mod sync;
 mod touch;
 
