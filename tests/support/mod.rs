@@ -743,13 +743,19 @@ impl World {
     /// `ResolveProject.via_alias` and "former paths that still resolve here" are
     /// contract obligations today, and a repeated field no read path fills
     /// decodes as empty with nothing reporting it.
+    /// An alias carrying its project's own `owner_key`, as a served write
+    /// would store it (`''` when the project is absent).
     pub async fn seed_alias(&self, alias_path: &str, project_id: &str) {
-        sqlx::query("INSERT INTO project_alias (alias_path, project_id) VALUES (?, ?)")
-            .bind(alias_path)
-            .bind(project_id)
-            .execute(&self.pool)
-            .await
-            .expect("seed alias");
+        sqlx::query(
+            "INSERT INTO project_alias (owner_key, alias_path, project_id)
+             VALUES (IFNULL((SELECT owner_key FROM project WHERE id = ?), ''), ?, ?)",
+        )
+        .bind(project_id)
+        .bind(alias_path)
+        .bind(project_id)
+        .execute(&self.pool)
+        .await
+        .expect("seed alias");
     }
 
     /// Put a project into a status no rpc can set in this release.

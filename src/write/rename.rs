@@ -125,12 +125,15 @@ async fn relabel(
     case_only: bool,
 ) -> Result<(), Status> {
     if !case_only {
-        sqlx::query("DELETE FROM project_alias WHERE owner_key = ? AND alias_path = ?")
-            .bind(user)
-            .bind(to)
-            .execute(&mut **tx)
-            .await
-            .map_err(internal)?;
+        sqlx::query(
+            "DELETE FROM project_alias WHERE owner_key = ? AND alias_path = ? AND project_id = ?",
+        )
+        .bind(user)
+        .bind(to)
+        .bind(&row.id)
+        .execute(&mut **tx)
+        .await
+        .map_err(internal)?;
         let inserted = sqlx::query(
             "INSERT INTO project_alias (owner_key, alias_path, project_id) VALUES (?, ?, ?)",
         )

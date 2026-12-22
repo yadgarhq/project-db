@@ -20,11 +20,12 @@ use crate::service::ProjectDb;
 use crate::sql::internal;
 use crate::write::owned;
 
-/// Why an org row answers `FAILED_PRECONDITION` here.
-const SEEDER_ONLY: &str = "is an organisation project, and the seeder is the only archiver of \
-     organisation projects: it archives one when the GitOps declaration stops naming it, through \
-     SyncProjects (ADR-0705, ADR-0934, ADR-0936). Remove it from that repository's \
-     seeder.registry instead";
+/// THE ONE MESSAGE an org row gets from `ArchiveProject` and
+/// `UnarchiveProject` alike (`FAILED_PRECONDITION`). Fixed text, so the
+/// gateway's criterion can quote it whole.
+const SEEDER_ONLY: &str = "an organisation project is archived and unarchived only by the \
+     seeder (ADR-0934): it archives one when the GitOps declaration stops naming it, through \
+     SyncProjects (ADR-0705, ADR-0936). Change that repository's seeder.registry instead";
 
 /// One of the two verbs, as the shared body needs it.
 struct Flip<'a> {
@@ -141,10 +142,7 @@ async fn flipped(
 ) -> Result<Meta, Status> {
     let row = owned::target(tx, flip.path, user).await?;
     if !row.owned {
-        return Err(Status::failed_precondition(format!(
-            "{}: {:?} {SEEDER_ONLY}",
-            flip.rpc, flip.path
-        )));
+        return Err(Status::failed_precondition(SEEDER_ONLY));
     }
     if row.status == flip.to as i8 {
         return Ok(row.meta(row.version, &row.updated_by));

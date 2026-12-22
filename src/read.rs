@@ -192,8 +192,8 @@ impl ProjectDb {
             "SELECT {COLUMNS}, CASE WHEN path = ? THEN 0 ELSE 1 END AS rank_ FROM project
               WHERE owner_key IN ('', ?)
                 AND (path = ?
-                     OR id IN (SELECT project_id FROM project_alias
-                                WHERE alias_path = ? AND owner_key IN ('', ?)))
+                     OR id IN (SELECT a.project_id FROM project_alias a
+                                WHERE a.alias_path = ? AND a.owner_key = project.owner_key))
               ORDER BY rank_
               LIMIT 2"
         );
@@ -203,7 +203,6 @@ impl ProjectDb {
             .bind(user)
             .bind(&req.path)
             .bind(&req.path)
-            .bind(user)
             .fetch_all(conn.conn())
             .await
             .map_err(internal)?;
@@ -372,7 +371,8 @@ impl ProjectDb {
 /// one snapshot.
 ///
 /// **PER CALLER**: both arms keep org rows (`owner_key = ''`) and `user`'s
-/// own; an empty `user` (no Scope) keeps org rows only (ADR-1781).
+/// own; an empty `user` (no Scope) keeps org rows only (ADR-1781). An alias
+/// whose owner is not its row's owner is a store defect and matches nobody.
 ///
 /// **`source_repo` IS SELECTED FROM `p` IN BOTH ARMS, AND THE SECOND ARM IS THE
 /// ONE THAT GETS FORGOTTEN.** The alias arm already joins `project`, so the
@@ -406,7 +406,7 @@ async fn ancestor_rows(
          SELECT a.alias_path AS matched, p.path AS resolved, p.status AS status,
                 CAST(1 AS SIGNED) AS via_alias, p.source_repo AS source_repo, p.id AS id
            FROM project_alias a
-           JOIN project p ON p.id = a.project_id
+           JOIN project p ON p.id = a.project_id AND p.owner_key = a.owner_key
           WHERE a.alias_path IN ({holes}) AND a.owner_key IN ('', ?)"
     );
     let mut query = sqlx::query_as::<_, Walked>(sqlx::AssertSqlSafe(sql));

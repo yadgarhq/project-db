@@ -103,13 +103,15 @@ async fn an_org_row_is_archived_only_by_the_seeder() {
     )
     .await
     .expect("seed");
+    // THE WHOLE MESSAGE, spelled out here rather than read from the constant
+    // under test (ADR-0573), and the same for both verbs: PX6 copies it.
+    const SEEDER_ONLY: &str = "an organisation project is archived and unarchived only by the seeder (ADR-0934): it archives one when the GitOps declaration stops naming it, through SyncProjects (ADR-0705, ADR-0936). Change that repository's seeder.registry instead";
     let err = w.archive_as("acme/x", 1, MAX).await.expect_err("org");
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
-    assert!(err.message().contains("seeder"), "{}", err.message());
-    assert!(err.message().contains("ADR-0934"), "{}", err.message());
+    assert_eq!(err.message(), SEEDER_ONLY);
     let err = w.unarchive_as("acme/x", 1, MAX).await.expect_err("org");
     assert_eq!(err.code(), tonic::Code::FailedPrecondition);
-    assert!(err.message().contains("seeder"), "{}", err.message());
+    assert_eq!(err.message(), SEEDER_ONLY);
     assert_eq!(w.active_org_paths().await, vec!["acme", "acme/x"]);
 }
 

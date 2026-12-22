@@ -365,3 +365,70 @@ async fn a_page_boundary_between_two_owners_of_one_name_skips_neither() {
         .collect();
     assert_eq!(ids.len(), 3, "every row once across the pages");
 }
+
+/// **AN ALIAS WHOSE OWNER IS NOT ITS PROJECT'S OWNER RESOLVES FOR NOBODY.** A
+/// row like this is a store defect (every served write copies the row's
+/// owner), so both read paths require the two to agree and fail closed.
+#[tokio::test]
+async fn an_alias_owned_by_someone_else_than_its_project_never_resolves() {
+    let w = world("project_db_px2_alias_owner_mismatch").await;
+    let max = w.own("m-agahi/repo", MAX).await;
+    // An org-partition alias pointing at Max's row, and a U2 alias pointing at it.
+    w.seed_owned_alias("m-agahi/org-spelling", &max, "").await;
+    w.seed_owned_alias("m-agahi/u2-spelling", &max, U2).await;
+    for alias in ["m-agahi/org-spelling", "m-agahi/u2-spelling"] {
+        for user in [Some(MAX), Some(U2), None] {
+            let r = w.resolve_for(alias, user).await;
+            assert!(r.is_err(), "{alias} resolved for {user:?}: {r:?}");
+            let g = w.get_for(alias, user).await;
+            assert!(g.is_err(), "{alias} got for {user:?}");
+        }
+    }
+}
+
+/// **THE SENTINEL IS WHAT SERIALISES R2 AGAINST A SYNC.** A raw transaction
+/// stands in for a sync: it holds `project_sync_lock` FOR UPDATE and inserts an
+/// active root `acme` without committing. A register of `acme/x` must wait on
+/// the sentinel, then see the committed root and refuse. Without
+/// `owned::hold_off_syncs` it reads no root (READ COMMITTED does not see the
+/// uncommitted row), inserts, and succeeds.
+#[tokio::test]
+async fn a_register_waits_for_a_concurrent_sync_and_then_sees_its_root() {
+    use sqlx::Connection as _;
+    let w = world("project_db_px2_sync_interleave").await;
+    let mut raw = sqlx::MySqlConnection::connect(&database_url("project_db_px2_sync_interleave"))
+        .await
+        .expect("raw connection");
+    let mut tx = raw.begin().await.expect("begin");
+    sqlx::query("SELECT id FROM project_sync_lock WHERE id = 1 FOR UPDATE")
+        .fetch_one(&mut *tx)
+        .await
+        .expect("sentinel");
+    sqlx::query(
+        "INSERT INTO project (id, version, path, display_name, status, source_repo, \
+         owner_user_id, visibility, created_by, updated_by) \
+         VALUES ('yadgar:project:acme-root', 1, 'acme', 'acme', 1, 'acme/gitops', NULL, 3, ?, ?)",
+    )
+    .bind(SEEDER)
+    .bind(SEEDER)
+    .execute(&mut *tx)
+    .await
+    .expect("root");
+
+    let register = w.register_kind("acme/x", ProjectKind::Private, MAX, None);
+    tokio::pin!(register);
+    let waited = tokio::time::timeout(std::time::Duration::from_millis(500), &mut register).await;
+    assert!(
+        waited.is_err(),
+        "the register finished while a sync held the sentinel: {waited:?}"
+    );
+    tx.commit().await.expect("commit the sync");
+    let err = register.await.expect_err("the root committed first");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
+    assert!(
+        err.message().starts_with("PROJECT_NAMESPACE_RESERVED:"),
+        "{}",
+        err.message()
+    );
+    assert_eq!(w.row_count("acme/x").await, 0);
+}

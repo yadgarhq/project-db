@@ -30,6 +30,12 @@ use yadgar_store::migrate::Migration;
 /// everyone, `''`, on an org row). A generated column cannot read another
 /// table, and the cut-over SQL (runbook step 10) inserts it by name.
 ///
+/// **BOTH `owner_key` COLUMNS COLLATE `utf8mb4_bin` (ADR-1758):** an owner is a
+/// user id compared byte for byte, never folded. **The alias column keeps a
+/// `''` DEFAULT only for the backfill**, then drops it: an alias insert that
+/// names no owner is refused rather than silently put in the org partition,
+/// where it would resolve for everyone (fail closed).
+///
 /// **`project_write` IS RE-KEYED FROM NAME TO ID.** Its `project_id` is the
 /// Scope's project, which was the name and is now the id. The join states
 /// `COLLATE utf8mb4_general_ci` on the `project_write` side, because that
@@ -50,7 +56,8 @@ pub(super) fn migration() -> Migration {
         version: 8,
         name: "project_owned_names".into(),
         sql: "ALTER TABLE project
-                ADD COLUMN IF NOT EXISTS owner_key VARCHAR(64)
+                ADD COLUMN IF NOT EXISTS owner_key
+                  VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
                   AS (IFNULL(owner_user_id, '')) STORED AFTER owner_user_id;
               ALTER TABLE project
                 ADD UNIQUE KEY IF NOT EXISTS uq_project_owner_path (owner_key, path);
@@ -60,9 +67,12 @@ pub(super) fn migration() -> Migration {
                 ADD CONSTRAINT IF NOT EXISTS ck_project_local_owned
                   CHECK (path NOT LIKE 'local/%' OR owner_user_id IS NOT NULL);
               ALTER TABLE project_alias
-                ADD COLUMN IF NOT EXISTS owner_key VARCHAR(64) NOT NULL DEFAULT '' FIRST;
+                ADD COLUMN IF NOT EXISTS owner_key
+                  VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin
+                  NOT NULL DEFAULT '' FIRST;
               UPDATE project_alias a JOIN project p ON p.id = a.project_id
                  SET a.owner_key = p.owner_key;
+              ALTER TABLE project_alias ALTER COLUMN owner_key DROP DEFAULT;
               ALTER TABLE project_alias
                 DROP PRIMARY KEY, ADD PRIMARY KEY (owner_key, alias_path);
               UPDATE IGNORE project_write w JOIN project p

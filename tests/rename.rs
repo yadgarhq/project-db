@@ -56,12 +56,22 @@ async fn a_rename_keeps_the_id_bumps_the_version_and_keeps_the_old_name_as_an_al
 #[tokio::test]
 async fn another_user_renaming_maxs_row_is_not_found() {
     let w = world("project_db_px2_rename_foreign").await;
+    // The answer before Max's row exists: what an absent name gets.
+    let absent = w
+        .rename_as("m-agahi/old", "m-agahi/new", 1, U2, None)
+        .await
+        .expect_err("nothing there");
     let id = w.own("m-agahi/old", MAX).await;
     let err = w
         .rename_as("m-agahi/old", "m-agahi/new", 1, U2, None)
         .await
         .expect_err("not in u2's set");
     assert_eq!(err.code(), tonic::Code::NotFound);
+    assert_eq!(
+        err.message(),
+        absent.message(),
+        "a foreign row answers exactly as an absent one, so it discloses nothing"
+    );
     assert_eq!(w.row_state(&id).await.1, 1);
     assert_eq!(w.alias_count().await, 0);
 }
