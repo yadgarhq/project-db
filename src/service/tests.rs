@@ -59,6 +59,8 @@ fn assert_redacted(rpc: &str, payload: &str, paths: &[&str]) {
 fn the_meta_responses_carry_no_user_id() {
     let register = RegisterProjectResponse {
         meta: Some(meta(PRIVATE)),
+        existed: false,
+        status: 1,
     };
     let rename = RenameProjectResponse {
         meta: Some(meta(PRIVATE)),

@@ -7,13 +7,11 @@ use support::*;
 use yadgar_project_db::pb::yadgar::common::v1::Visibility;
 use yadgar_project_db::pb::yadgar::project::v1::ProjectStatus;
 
-/// PRIVATE-CLASS paths, shadowing the fixture's org-class `A` and `B`, and
-/// their parent. `RegisterProject` registers the private class only since
-/// `SyncProjects` became the org writer (ADR-0936), so its own tests are about
-/// paths it will register. The org writer's are in `tests/sync.rs`.
-const P: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1";
-const A: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/alpha";
-const B: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/bravo";
+/// LOCAL-kind names, shadowing the fixture's org-class `A` and `B`.
+/// `RegisterProject` registers owned rows only since `SyncProjects` became the
+/// org writer (ADR-0936), so its own tests are about names it will register. The org writer's are in `tests/sync.rs`.
+const A: &str = "local/alpha";
+const B: &str = "local/bravo";
 
 async fn world(name: &str) -> World {
     World::fresh(name).await
@@ -31,8 +29,8 @@ async fn a_registration_is_active_in_the_column_and_at_version_one() {
 
     assert_eq!(meta.version, 1);
     assert_eq!(
-        meta.project_id, A,
-        "a project's own partition key is itself"
+        meta.project_id, meta.id,
+        "a project's own Meta.project_id is its id, never its name (ADR-1781)"
     );
     assert!(
         meta.id.starts_with("yadgar:project:"),
@@ -168,7 +166,7 @@ async fn two_ascii_case_spellings_of_one_path_are_one_row_in_the_store() {
     // `RegisterProject` to reach the INSERT at all (ADR-0954, `tests/account.rs`),
     // and the INSERT is where the index answers; the segments beneath the
     // account are free to differ in case, and that is what this measures.
-    let shouted = format!("local/{U1_SEG}/ALPHA");
+    let shouted = "local/ALPHA".to_string();
     assert!(shouted.eq_ignore_ascii_case(A) && shouted != A);
     // A REPEAT BY THE OWNER (ADR-1767): the column's collation finds the one
     // row, and the answer carries the STORED spelling, not the request's.
@@ -179,7 +177,11 @@ async fn two_ascii_case_spellings_of_one_path_are_one_row_in_the_store() {
         .meta
         .expect("meta");
     assert_eq!(meta.id, id);
-    assert_eq!(meta.project_id, A, "the stored spelling wins");
+    assert_eq!(
+        w.get(&shouted).await.expect("get").path,
+        A,
+        "the stored spelling wins"
+    );
     assert_eq!(w.list("").await.len(), 1);
 
     // AND THE INDEX ITSELF, which the lookup above only agrees with: a second
@@ -242,9 +244,8 @@ async fn both_path_columns_declare_their_collation_rather_than_inheriting_one() 
 async fn a_former_path_cannot_be_registered_as_a_new_project() {
     let w = world("project_db_registry_alias_collision").await;
     let id = w.register(B).await;
-    // Seeded, because `RenameProject` is held back in this release — see
-    // `World::seed_alias`.
-    w.seed_alias(A, &id).await;
+    // Seeded straight in, so the refusal is the register's own check.
+    w.seed_owned_alias(A, &id, U1).await;
 
     let err = w
         .try_register(A, "a new project at a former path")
@@ -262,7 +263,7 @@ async fn a_former_path_cannot_be_registered_as_a_new_project() {
 async fn get_follows_a_former_path_but_never_an_ancestor() {
     let w = world("project_db_registry_get").await;
     let id = w.register(B).await;
-    w.seed_alias(A, &id).await;
+    w.seed_owned_alias(A, &id, U1).await;
 
     let by_former = w
         .get(A)
@@ -285,50 +286,6 @@ async fn get_follows_a_former_path_but_never_an_ancestor() {
     assert_eq!(err.code(), tonic::Code::NotFound);
 }
 
-/// **THE TWO VERBS THIS RELEASE HOLDS BACK, AND THE REASON IS IN THE MESSAGE.**
-/// A method a service silently lacks answers `UNIMPLEMENTED` from tonic's own
-/// fallback with no reason in it, and a caller cannot tell that from a version
-/// skew or a bad route.
-#[tokio::test]
-async fn rename_and_archive_refuse_and_say_why() {
-    let w = world("project_db_registry_held_back").await;
-    w.register(A).await;
-
-    // The REASON, not merely a refusal. Rename is blocked on records — the
-    // retag job — so retrying it later against the same estate is the obvious
-    // wrong response, and the message has to say so. Archive is not held back
-    // but never built per row: the whole-set sync archives (ADR-0936), and the
-    // message names it.
-    for (err, expected) in [
-        (
-            w.rename(A, B, 1).await.expect_err("rename is held back"),
-            ["retag", "RenameProject returns with that retag job"],
-        ),
-        (
-            w.archive(A, 1)
-                .await
-                .expect_err("archive is not a per-row verb"),
-            ["SyncProjects", "no per-row archive verb"],
-        ),
-    ] {
-        assert_eq!(err.code(), tonic::Code::Unimplemented);
-        let message = err.message();
-        for expected in expected {
-            assert!(
-                message.contains(expected),
-                "the refusal no longer carries {expected:?}: {message}"
-            );
-        }
-    }
-
-    // AND NOTHING MOVED. A refusal that had already written would be worse than
-    // one that had not refused at all.
-    assert_eq!(w.stored_version(A).await, 1);
-    assert_eq!(w.stored_status(A).await, ProjectStatus::Active as i8);
-    assert_eq!(w.alias_count().await, 0);
-    assert_eq!(w.get(A).await.expect("get").path, A);
-}
-
 /// **THE NUMBERS ARE LITERALS AND NOT `MAX_DISPLAY_NAME_CHARS` (ADR-0573).**
 /// The bound is derived from an external artefact — the `VARCHAR(255)` in
 /// migration 1 — so a test spelling it as the implementation's own constant
@@ -348,14 +305,11 @@ async fn a_display_name_wider_than_the_column_is_refused_rather_than_truncated()
     // A NAME NO ASCII TEST DISTINGUISHES. `.len()` counts 1020 here and refuses;
     // the column counts 255 and stores.
     let wide = "\u{1F600}".repeat(255);
-    w.try_register(&format!("{P}/wide-name"), &wide)
+    w.try_register("local/wide-name", &wide)
         .await
         .expect("255 characters is what the column holds, whatever they cost in bytes");
     assert_eq!(
-        w.get(&format!("{P}/wide-name"))
-            .await
-            .expect("get")
-            .display_name,
+        w.get("local/wide-name").await.expect("get").display_name,
         wide,
         "and it must have been STORED rather than merely not refused — under a permissive \
          sql_mode the engine clips to 255 characters and reports success"
@@ -368,7 +322,7 @@ async fn a_display_name_wider_than_the_column_is_refused_rather_than_truncated()
         ("256 characters of emoji", "\u{1F600}".repeat(256)),
     ] {
         let err = w
-            .try_register(&format!("{P}/too-wide"), &name)
+            .try_register("local/too-wide", &name)
             .await
             .expect_err(what);
         assert_eq!(err.code(), tonic::Code::InvalidArgument, "{what}");
@@ -376,7 +330,7 @@ async fn a_display_name_wider_than_the_column_is_refused_rather_than_truncated()
 
     // AND THE ASCII BOUND ITSELF, so that widening the check cannot pass
     // unnoticed either.
-    w.try_register(&format!("{P}/at-the-bound"), &"n".repeat(255))
+    w.try_register("local/at-the-bound", &"n".repeat(255))
         .await
         .expect("255 characters of ASCII is the column's width, not one past it");
 
@@ -407,15 +361,13 @@ async fn a_path_that_is_not_a_project_path_registers_nothing() {
     assert!(w.list("").await.is_empty(), "nothing was created");
 }
 
-/// **THE PRIVATE CLASS KEYS ON A FULL DIRECTORY PATH**, not on a basename:
-/// `local/<basename>` collides between two unrelated directories of the same
-/// name. So the paths this store must accept are DEEP, and the client trims for
-/// length rather than for depth — which is why `src/path.rs` implements no depth
-/// cap and bounds a path by the width of the column instead.
+/// **A PRIVATE NAME MAY BE DEEP** (R6 (3): a GitLab subgroup keeps
+/// `group/sub/repo`), which is why `src/path.rs` implements no depth cap and
+/// bounds a path by the width of the column instead.
 #[tokio::test]
-async fn a_deep_path_derived_from_a_full_directory_is_registrable() {
+async fn a_deep_private_name_is_registrable() {
     let w = world("project_db_registry_deep").await;
-    let deep = format!("local/{U1_SEG}/home/max/git/{ROOT}/alpha/services/forecast");
+    let deep = format!("group/sub/{ROOT}/alpha/services/forecast");
     w.try_register(&deep, "")
         .await
         .expect("a deep path is a path");
@@ -460,25 +412,14 @@ async fn the_reserved_private_class_root_is_not_registrable() {
     // AND THE CLASS THE SEGMENT PROTECTS IS UNTOUCHED. A guard that reserved the
     // PREFIX rather than the SEGMENT would pass every assertion above and delete
     // the private class outright, which is the mutant this arm exists to catch.
-    w.try_register(
-        "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/home/max/src/alpha",
-        "",
-    )
-    .await
-    .expect("a project beneath the reserved segment IS the private class");
-    // `locals` IS AN ORGANISATION, so it is refused — but as an ORG path
-    // (FAILED_PRECONDITION, ADR-0936), never as the reserved segment
-    // (INVALID_ARGUMENT). The code is what tells a prefix from a segment.
-    let err = w
-        .try_register("locals", "a different organisation entirely")
+    w.try_register("local/alpha", "")
         .await
-        .expect_err("an org path is the seeder's to write");
-    assert_eq!(
-        err.code(),
-        tonic::Code::FailedPrecondition,
-        "`locals` merely shares five characters; a prefix is not a segment: {}",
-        err.message()
-    );
+        .expect("a project beneath the reserved segment IS the LOCAL class");
+    // `locals/x` IS AN ORDINARY PRIVATE NAME, so it registers: a guard that
+    // reserved the PREFIX would refuse it. A prefix is not a segment.
+    w.try_register("locals/x", "")
+        .await
+        .expect("`locals` merely shares five characters with the reserved segment");
 }
 
 /// **THE COLLATION IS WHAT MAKES A BYTE-EXACT REFUSAL INSUFFICIENT.**
@@ -519,33 +460,14 @@ async fn an_upper_case_spelling_of_the_reserved_root_is_refused_too() {
 
     // AND THE CLASS THE SEGMENT PROTECTS IS STILL UNTOUCHED IN THAT SPELLING.
     // A guard that folded case into a PREFIX match would pass every assertion
-    // above and delete the private class outright — and would answer
-    // INVALID_ARGUMENT naming the reserved segment here. What this spelling
-    // meets instead is the ACCOUNT guard (ADR-0954): `RegisterProject` admits
-    // only the canonical `local/<account>/` spelling, so the shouted root is
-    // PERMISSION_DENIED as "not your private root", and the code is what tells
-    // the two guards apart. `tests/account.rs` owns that rule.
-    let err = w
-        .try_register(&format!("LOCAL/{U1_SEG}/home/max/src/alpha"), "")
+    // above and delete the LOCAL class outright. The store folds case, so the
+    // shouted root is the LOCAL class too (`ck_project_local_owned` agrees).
+    w.try_register("LOCAL/alpha", "")
         .await
-        .expect_err("RegisterProject admits only the canonical private spelling");
-    assert_eq!(
-        err.code(),
-        tonic::Code::PermissionDenied,
-        "the shouted root is the private class, refused by the account guard and not \
-         by the reserved-root guard: {}",
-        err.message()
-    );
-    let err = w
-        .try_register("LOCALS", "a different organisation entirely")
+        .expect("the shouted root is the LOCAL class");
+    w.try_register("LOCALS/x", "")
         .await
-        .expect_err("an org path is the seeder's to write");
-    assert_eq!(
-        err.code(),
-        tonic::Code::FailedPrecondition,
-        "`LOCALS` merely shares five characters; a prefix is not a segment: {}",
-        err.message()
-    );
+        .expect("`LOCALS` merely shares five characters; a prefix is not a segment");
 
     // THE SLOT ALREADY TAKEN. `ALREADY_EXISTS` here would mean the guard let the
     // call through and the ENGINE stopped it, not this service.
@@ -603,43 +525,4 @@ async fn the_reserved_root_is_refused_before_the_idempotency_key_is_spent() {
         "the refusal must not have reached the ledger: a key spent on an operation nobody \
          performed refuses the caller's next request under it as a differing payload"
     );
-}
-
-/// **NO SERVED WRITE MINTS AN ALIAS (yaadgaar #221).** The gateway walks every
-/// spelling `ListProjects` relays, aliases included. An alias of a private row
-/// spelled outside `local/` would make the gateway answer a stranger
-/// `PROJECT_NOT_MEMBER` at that spelling and an unregistered answer at its
-/// sibling: an oracle on that private row's former path. It stays latent
-/// only while nothing a caller can reach writes `project_alias`, which is
-/// what this pins. Every served write runs here, and the two held-back verbs
-/// are driven too, so the day `RenameProject` returns this test is the one
-/// that says the alias writer now owes the ADR-0954 rule: refuse a private
-/// row's alias outside its owner's `local/<segment>/`.
-///
-/// **THE MUTATION THAT REDS IT:** any served verb that inserts into
-/// `project_alias`.
-#[tokio::test]
-async fn no_served_write_mints_an_alias() {
-    let w = world("project_db_registry_no_alias_writer").await;
-
-    w.sync(
-        &[declared(ROOT, "", FIXTURE_REPO)],
-        &[declared(support::A, "", FIXTURE_REPO)],
-        false,
-    )
-    .await
-    .expect("sync");
-    w.try_register(A, "Alpha").await.expect("register");
-    w.touch(&[A, support::A], 1_700_000_000)
-        .await
-        .expect("touch");
-    let _ = w.rename(A, B, 1).await;
-    let _ = w.archive(A, 1).await;
-    // A second sync that omits the org row archives it, the one other way a
-    // sync changes a row.
-    w.sync(&[declared(ROOT, "", FIXTURE_REPO)], &[], true)
-        .await
-        .expect("sync");
-
-    assert_eq!(w.alias_count().await, 0);
 }

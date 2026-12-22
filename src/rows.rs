@@ -24,6 +24,7 @@ use prost_types::Timestamp;
 use sqlx::Row;
 use tonic::Status;
 
+use crate::path;
 use crate::pb::yadgar::common::v1::Meta;
 use crate::pb::yadgar::project::v1::Project;
 use crate::sql::internal;
@@ -57,11 +58,11 @@ pub fn at(seconds: i64) -> Timestamp {
 /// error somebody has to answer, which is the only moment the question gets
 /// asked.
 ///
-/// **`owner_user_id` IS THE STORED OWNER: the registrant on a PRIVATE row,
-/// empty on an ORG row.** Migration 1 creates the `owner_user_id` column
-/// (`schema.rs`), and migration 6 re-adds it with `IF NOT EXISTS` for stores
-/// migrated before #33. `ck_project_class_path` keeps it non-NULL exactly on
-/// `local/...` paths, so a NULL (every org row) reads as `""`. The gateway WILL
+/// **`owner_user_id` IS THE STORED OWNER: the registrant on an owned (PRIVATE
+/// or LOCAL) row, empty on an ORG row.** Migration 1 creates the
+/// `owner_user_id` column (`schema.rs`), and migration 6 re-adds it with
+/// `IF NOT EXISTS` for stores migrated before #33. A NULL (every org row)
+/// reads as `""`. The gateway WILL
 /// enforce it under `plans/project-membership.md` (ledger 1548, ADR-0947): car
 /// P2 will relay the owner through `project`'s `ListProjects`, car P3 will add
 /// the gateway check that admits only this owner to a private project, and that
@@ -70,8 +71,9 @@ pub fn at(seconds: i64) -> Timestamp {
 /// `owner_user_id` is the one the check will read.
 ///
 /// **`team_id` AND `visibility` STAY EMPTY.** The table has no team column, and
-/// the class is the PATH, not the stored `visibility`: reporting both would be
-/// two facts for one decision (the ADR-0569 drift shape).
+/// the class is `kind`, computed from the owner and the name, not the stored
+/// `visibility`: reporting both would be two facts for one decision (the
+/// ADR-0569 drift shape).
 ///
 /// `aliases` is EMPTY here and filled by the caller. A project's aliases live in
 /// another table, so they are fetched per page rather than per row — see
@@ -80,18 +82,21 @@ pub fn at(seconds: i64) -> Timestamp {
 /// this function without going through `crate::read::with_aliases`.
 pub fn row_to_project(row: &sqlx::mysql::MySqlRow) -> Result<Project, Status> {
     let secs = |name| row.try_get::<Option<i64>, _>(name).map_err(internal);
+    let id: String = row.try_get("id").map_err(internal)?;
+    let path_value: String = row.try_get("path").map_err(internal)?;
+    let owner: Option<String> = row.try_get("owner_user_id").map_err(internal)?;
+    // COMPUTED, NEVER STORED (ADR-0569, ADR-1781): the owner and the name are
+    // the two facts the class is made of.
+    let kind = path::kind_of(owner.is_some(), &path_value) as i32;
     Ok(Project {
         meta: Some(Meta {
-            id: row.try_get("id").map_err(internal)?,
+            id: id.clone(),
             version: row.try_get("version").map_err(internal)?,
-            // A project's own partition key is its own path. `Meta.project_id`
-            // is "which project does this record belong to", and the answer for
-            // a project is itself.
-            project_id: row.try_get("path").map_err(internal)?,
-            owner_user_id: row
-                .try_get::<Option<String>, _>("owner_user_id")
-                .map_err(internal)?
-                .unwrap_or_default(),
+            // `Meta.project_id` is "which project does this record belong to",
+            // and the answer for a project is itself: its id, never its name
+            // (ADR-1781).
+            project_id: id,
+            owner_user_id: owner.unwrap_or_default(),
             team_id: String::new(),
             visibility: 0,
             created_by: row.try_get("created_by").map_err(internal)?,
@@ -105,7 +110,7 @@ pub fn row_to_project(row: &sqlx::mysql::MySqlRow) -> Result<Project, Status> {
             deleted_at: None,
             derived_from: Vec::new(),
         }),
-        path: row.try_get("path").map_err(internal)?,
+        path: path_value,
         display_name: row.try_get("display_name").map_err(internal)?,
         status: row.try_get::<i8, _>("status").map_err(internal)? as i32,
         last_seen_at: secs("last_seen_at_secs")?.map(at),
@@ -114,5 +119,6 @@ pub fn row_to_project(row: &sqlx::mysql::MySqlRow) -> Result<Project, Status> {
         // grants live in `project_grant` and are fetched per page by
         // `crate::read::with_grants`.
         grants: Vec::new(),
+        kind,
     })
 }

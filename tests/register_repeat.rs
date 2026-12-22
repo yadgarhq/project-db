@@ -36,7 +36,7 @@ async fn a_registration_leaves_its_connection_at_repeatable_read() {
         .expect("one-connection pool");
     let db = ProjectDb::new(pool.clone());
 
-    let path = format!("local/{U1_SEG}/isolation");
+    let path = "local/isolation".to_string();
     let req = w.registration(&path, "x", U1, None, default_source_repo(&path));
     db.register_as(Some(REGISTER_CALLER), req, Deadline::none())
         .await
@@ -54,41 +54,36 @@ async fn a_registration_leaves_its_connection_at_repeatable_read() {
     );
 }
 
-/// **A REPEAT IS THE CALLER'S OWN ROW, AND OWNERSHIP IS READ FROM THE ROW, NOT
-/// FROM THE PATH.** Before ADR-0954 a private path could be registered by an
-/// account other than the one its segment names, so a store can hold
-/// `local/<U1>/…` owned by U2. U1 registering that path is not a repeat: the
-/// answer is `uq_project_path`'s `ALREADY_EXISTS`, and it names no owner.
+/// **ANOTHER ACCOUNT'S ROW OF THE SAME NAME IS NOT THE CALLER'S REPEAT**
+/// (ADR-1781): the caller gets a row of its own, with a different id, and the
+/// answer says it is new.
 ///
 /// **THE MUTATION**: drop `AND owner_user_id = ?` (and its bind) from
-/// `own_row`. U1 is then answered OK with U2's row.
+/// `own_row`. U1 is then answered `existed = true` with U2's row.
 #[tokio::test]
-async fn a_legacy_row_under_the_callers_segment_owned_by_another_is_not_a_repeat() {
+async fn another_accounts_row_of_the_same_name_is_not_a_repeat() {
     let w = World::fresh("project_db_repeat_legacy_owner").await;
-    let path = format!("local/{U1_SEG}/legacy");
-    w.insert_class_row(&path, None, Some(U2))
+    let path = "local/legacy";
+    w.insert_class_row(path, None, Some(U2))
         .await
-        .expect("a legacy row owned by U2 under U1's segment");
+        .expect("U2's row");
 
-    let err = w
-        .register_as(&path, "mine?", U1, None)
+    let r = w
+        .register_as(path, "mine", U1, None)
         .await
-        .expect_err("another account's row is not the caller's repeat");
-
-    assert_eq!(err.code(), tonic::Code::AlreadyExists, "{err:?}");
-    assert!(
-        !err.message().contains(U2) && !err.message().contains(U2_SEG),
-        "the refusal names the row's owner: {}",
-        err.message()
-    );
-    assert_eq!(w.row_count(&path).await, 1);
+        .expect("U1 gets its own row");
+    assert!(!r.existed);
+    let meta = r.meta.expect("meta");
+    assert_eq!(meta.owner_user_id, U1);
+    assert_ne!(meta.id, format!("yadgar:project:class:{path}"));
+    assert_eq!(w.row_count(path).await, 2);
 }
 
 /// **THE LOSER OF AN INSERT RACE WITH THE OWNER'S OWN REGISTRATION FINDS THE
 /// WINNER'S ROW, AND THE INTERLEAVING IS FORCED.** A raw transaction inserts
 /// the owner's row and does not commit. The registration's first `own_row`
 /// cannot see an uncommitted row, so it misses; its INSERT then waits on
-/// `uq_project_path`. The raw commit releases it with a duplicate key, and
+/// `uq_project_owner_path`. The raw commit releases it with a duplicate key, and
 /// only the re-read after the unique violation can turn that into OK.
 ///
 /// The five hundred milliseconds follow `tests/touch.rs`: they bound how long
@@ -105,7 +100,7 @@ async fn a_legacy_row_under_the_callers_segment_owned_by_another_is_not_a_repeat
 #[tokio::test]
 async fn a_registration_that_loses_the_insert_race_answers_with_the_winners_row() {
     let w = World::fresh("project_db_repeat_forced_race").await;
-    let path = format!("local/{U1_SEG}/race");
+    let path = "local/race".to_string();
     let id = "yadgar:project:forced-race-winner";
 
     let mut winner = w.pool.begin().await.expect("begin");

@@ -10,6 +10,7 @@
 //! to its SQL instead of in a comment halfway down a table.
 
 use yadgar_store::migrate::{Migration, MigrationError, MigrationSet};
+mod owned_names;
 
 pub fn migrations() -> Result<MigrationSet, MigrationError> {
     MigrationSet::new(all())
@@ -25,6 +26,7 @@ fn all() -> Vec<Migration> {
         project_sync_lock(),
         project_class_columns(),
         project_grant(),
+        owned_names::migration(),
     ]
 }
 

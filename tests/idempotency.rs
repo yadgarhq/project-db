@@ -11,13 +11,13 @@ const KEY: &str = "okapi-3f19-idem";
 /// `RegisterProject` — the one verb that claims a D9 key — registers the
 /// private class only since `SyncProjects` became the org writer (ADR-0936),
 /// so a D9 case has to be about a path it will register.
-const A: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/alpha";
-const B: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/bravo";
+const A: &str = "local/alpha";
+const B: &str = "local/bravo";
 /// A private path under [`U1`]'s segment that is only ever a former path.
-const C: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/charlie";
+const C: &str = "local/charlie";
 /// A private path under [`U2`]'s own account segment, for the test that
 /// registers as [`U2`]: a registrant names only its own segment (ADR-0954).
-const B_U2: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc2/bravo";
+const B_U2: &str = "local/bravo";
 
 async fn world(name: &str) -> World {
     World::fresh(name).await
@@ -129,10 +129,10 @@ async fn a_keyless_write_is_not_deduplicated_against_other_keyless_writes() {
 #[tokio::test]
 async fn a_failed_write_leaves_no_claim_behind() {
     let w = world("project_db_idem_failed").await;
-    let id = w.register(A).await;
-    w.seed_alias(C, &id).await;
+    let id = w.own(A, U1).await;
+    w.seed_owned_alias(C, &id, U1).await;
 
-    // Refused: C is a former path of A's project.
+    // Refused: C is a former name of the caller's own project A.
     let err = w
         .register_as(C, "second claim", U1, Some(KEY))
         .await
@@ -209,6 +209,7 @@ async fn the_stored_fingerprint_is_the_digest_of_the_request_without_its_scope()
         // different repository here would fail on a byte the request really
         // carried, and a reader would look for the defect in `idem.rs`.
         source_repo: support::default_source_repo(A).into(),
+        kind: support::kind_of(A) as i32,
     };
     let expected: [u8; 32] = Sha256::digest(canonical.encode_to_vec()).into();
 
@@ -220,26 +221,19 @@ async fn the_stored_fingerprint_is_the_digest_of_the_request_without_its_scope()
     );
 }
 
-/// **A HELD-BACK VERB CLAIMS NOTHING**, because it opens no transaction at all
-/// — so the key it was handed is still free for whatever the caller asks next.
-/// Spend it and that next request, whatever it asked for, comes back refused as
-/// a differing payload.
-///
-/// **WHAT THIS DOES NOT PIN, and it used to claim it did.** It is not evidence
-/// that refusing BEFORE the claim is what saves the key. `register` refuses
-/// after its claim twice over and saves it just the same, by rolling the
-/// transaction back — see `a_failed_write_leaves_no_claim_behind` above, which
-/// is the assertion for that half. Both are transaction atomicity; only the
-/// second one needs it.
+/// **A REFUSED RENAME CLAIMS NOTHING THAT SURVIVES**: its refusal comes after
+/// the claim and rolls it back with the transaction, so the key it was handed
+/// is still free for whatever the caller asks next. Spend it and that next
+/// request comes back refused as a differing payload.
 #[tokio::test]
-async fn a_held_back_verb_does_not_spend_the_idempotency_key_it_was_given() {
+async fn a_refused_rename_does_not_spend_the_idempotency_key_it_was_given() {
     let w = world("project_db_idem_held_back").await;
 
     let err = w
-        .rename_with(A, B, 1, Some(KEY))
+        .rename_as(A, B, 1, U1, Some(KEY))
         .await
-        .expect_err("rename is held back");
-    assert_eq!(err.code(), tonic::Code::Unimplemented);
+        .expect_err("nothing is named A for U1");
+    assert_eq!(err.code(), tonic::Code::NotFound);
 
     // THE SAME KEY, now for a request that can succeed.
     w.register_as(A, "Alpha", U1, Some(KEY))

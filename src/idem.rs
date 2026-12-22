@@ -17,21 +17,16 @@
 //!
 //! **Which fields count as the payload is per-RPC**, and D9 requires that
 //! stated per field rather than left to a reader. This module's answer, for all
-//! three of its mutating RPCs: **every field of the request except `scope` and
+//! four of its mutating RPCs: **every field of the request except `scope` and
 //! `idempotency`.**
 //!
-//! - `RegisterProject` — `path`, `display_name`.
+//! - `RegisterProject` — `path`, `display_name`, `source_repo`, `kind`.
 //! - `RenameProject` — `from_path`, `to_path`, `expect_version`.
 //! - `ArchiveProject` — `path`, `expect_version`.
 //!
-//! **ONLY THE FIRST OF THOSE REACHES A CLAIM IN THIS RELEASE**, and the other
-//! two are enumerated anyway rather than left for whoever unblocks them. They
-//! answer `UNIMPLEMENTED` before any transaction (`src/write.rs`), so no row is
-//! written under their keys — which is itself a D9 property with a test, since a
-//! held-back verb that claimed first would spend a key on an operation nobody
-//! performed. Writing down what their payload WILL be is the cheap half of the
-//! work, and deciding it under time pressure alongside the retag job is how a
-//! field gets omitted from a digest and a differing request gets replayed.
+//! `UnarchiveProject` takes the same fields as `ArchiveProject`. Every one of
+//! them claims inside its transaction, so a refusal rolls the claim back and
+//! spends no key (`tests/idempotency.rs`).
 //!
 //! `scope` is excluded because it is already the claim's key: a row is found by
 //! `(project_id, user_id, idem_key)`, so a differing scope reaches a different

@@ -73,6 +73,7 @@ const MAX_CHARS: usize = 255;
 const MAX_PRINCIPAL_CHARS: usize = 64;
 
 /// What D67 records for this verb, decided by the checks below (yaadgaar #630).
+mod owned_guards;
 mod recorded;
 pub(crate) use recorded::recorded_scope;
 
@@ -297,6 +298,8 @@ async fn apply(
     .await
     .map_err(internal)?;
     refuse_aliases(tx, declared).await?;
+    owned_guards::refuse_owned_aliases(tx, declared).await?;
+    owned_guards::refuse_roots_over_owned_names(tx, declared).await?;
 
     let by_key: HashMap<String, &Stored> = stored
         .iter()
@@ -337,13 +340,14 @@ async fn apply(
     Ok(response)
 }
 
-/// Plan step 5. One read for the whole declaration; the column folds case.
+/// Plan step 5, for ORG aliases (`owner_key = ''`). One read for the whole
+/// declaration; the column folds case. Owned aliases are `owned_guards`'.
 async fn refuse_aliases(
     tx: &mut Transaction<'_, MySql>,
     declared: &[Declared<'_>],
 ) -> Result<(), Status> {
     let sql = format!(
-        "SELECT alias_path FROM project_alias WHERE alias_path IN ({})",
+        "SELECT alias_path FROM project_alias WHERE owner_key = '' AND alias_path IN ({})",
         holes(declared.len())
     );
     // AUDIT: the only interpolation is `holes`, a run of `?`.

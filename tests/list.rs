@@ -139,7 +139,8 @@ async fn a_page_carries_a_token_only_when_there_is_another_page() {
         paths(&first.projects),
         vec![format!("{ROOT}/p0"), format!("{ROOT}/p1")]
     );
-    assert_eq!(first.next_page_token, format!("{ROOT}/p1"));
+    // `<path> <owner_key>`: an org row's owner key is empty (ADR-1781).
+    assert_eq!(first.next_page_token, format!("{ROOT}/p1 "));
 
     let second = w
         .list_page("", None, 2, &first.next_page_token)

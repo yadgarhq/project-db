@@ -48,6 +48,8 @@
 
 use tonic::Status;
 
+use crate::pb::yadgar::project::v1::ProjectKind;
+
 /// The width of `project.path` and of `project_alias.alias_path`.
 ///
 /// **THE CHECK EXISTS SO THE REFUSAL IS A SENTENCE.** Without it the engine
@@ -74,19 +76,16 @@ pub const MAX_LEN: usize = 255;
 /// first. That is the split-corpus failure of D52 arriving through the root of a
 /// namespace instead of through a typo.
 ///
-/// **AND THE DOOR ONLY OPENS ONE WAY, which is why the guard lands before the
-/// first caller rather than after.** A registration is immutable in this estate:
-/// renaming is forbidden because every record already stamped with a path goes
-/// on carrying it, so `RenameProject` answers `UNIMPLEMENTED` (`crate::write`)
-/// and archiving is the only retirement there is. A `local` claimed by anybody
-/// could never be renamed away.
+/// **AND THE DOOR ONLY OPENS ONE WAY.** `local` could only be claimed as an
+/// org row, and an org row is renamed by nobody: the seeder is its only writer
+/// (ADR-0936). A `local` claimed by anybody could never be renamed away.
 pub const RESERVED_ROOT: &str = "local";
 
 /// Refuse the bare [`RESERVED_ROOT`], and only the bare segment.
 ///
 /// **`local/<anything>` STAYS REGISTRABLE, and that is the whole precision of
 /// this check.** The reservation is about the ORGANISATION SEGMENT, not about
-/// the prefix: `local/<account>/home/max/git/alpha` IS the private class, and refusing it
+/// the prefix: `local/notes` IS the LOCAL class, and refusing it
 /// would delete the class the segment is reserved to carry. The comparison is
 /// equality rather than `starts_with` for the same reason [`ancestors`] splits
 /// on `/`: `locals` is a different organisation that merely shares five
@@ -101,14 +100,10 @@ pub const RESERVED_ROOT: &str = "local";
 /// deployment states. Migration 1's `path` column has since been amended to
 /// declare `COLLATE utf8mb4_general_ci` directly (`crate::schema`,
 /// `create_project`); migration 4 remains the formal declaration for
-/// `alias_path` and reasserts the same value on `path`. `uq_project_path`
+/// `alias_path` and reasserts the same value on `path`. The unique index
 /// therefore holds ONE slot for every ASCII-case spelling of the segment, so a
-/// byte-exact comparison here lets `LOCAL` pass the guard, reach the INSERT and
-/// occupy the reserved slot — permanently, because the retirement the paragraph
-/// above names is not shipped either: `crate::write` holds BOTH `RenameProject`
-/// and `ArchiveProject` at `UNIMPLEMENTED` in this release. Folding case is what
-/// closes that; the door is meant to open one way and this is the half of it a
-/// byte comparison left open.
+/// byte-exact comparison here would let `LOCAL` pass the guard. Folding case is
+/// what closes that.
 ///
 /// **ASCII CASE IS THE WHOLE OF WHAT THE COLLATION FOLDS HERE, and that is a
 /// property of the GRAMMAR rather than of this line.** The accent-insensitive
@@ -152,22 +147,20 @@ pub fn refuse_reserved_root(what: &'static str, path: &str) -> Result<(), Status
              not a repository is registered beneath it — so a project owning it would be the \
              nearest registered ancestor of every private path in the estate, and every one of \
              them would resolve into it (D52, D53). Name the project itself, such as \
-             \"{RESERVED_ROOT}/<your-account-uuid>/home/you/src/thing\" (ADR-0954), or an \
-             organisation of your own"
+             \"{RESERVED_ROOT}/notes\" (ADR-1784)"
         )));
     }
     Ok(())
 }
 
-/// Whether *path* is in the PRIVATE class — `local/<account>/<path>` (ADR-0605).
+/// Whether *path* is a `local/` name — the LOCAL kind when owned (ADR-1784).
 ///
 /// **THE PREDICATE THE ENGINE'S OWN CHECK APPLIES, spelled in Rust.**
-/// `ck_project_class_path` (`crate::schema`, migration 1) is
-/// `(owner_user_id IS NOT NULL) = (path LIKE 'local/%')`, evaluated under
-/// `utf8mb4_general_ci`, which folds ASCII case. This must agree with it exactly:
-/// a row the Rust side classifies as private and the engine classifies as
-/// organisational is refused with a CHECK violation, which reaches a caller as
-/// `Status::internal` naming nothing (`sql::internal`).
+/// `ck_project_local_owned` (`crate::schema`, migration 8) is
+/// `path NOT LIKE 'local/%' OR owner_user_id IS NOT NULL`, evaluated under
+/// `utf8mb4_general_ci`, which folds ASCII case. This must agree with it
+/// exactly, or a row the Rust side classifies one way is refused by the engine
+/// as `Status::internal` naming nothing (`sql::internal`).
 ///
 /// **THE SEGMENT, NEVER THE PREFIX**, for the reason
 /// [`refuse_reserved_root`] gives about `locals`: splitting on `/` is what makes
@@ -188,8 +181,8 @@ pub fn is_private_class(path: &str) -> bool {
 /// The prefix of every user id `iam-db` mints: `yadgar:user:<uuidv7>`.
 pub const USER_ID_PREFIX: &str = "yadgar:user:";
 
-/// The ACCOUNT SEGMENT *user_id* owns in the private class, or `None` when it
-/// owns none (ADR-0954).
+/// The uuid of a canonical *user_id*, or `None` when it is not one. An owned
+/// row's owner must be canonical (ADR-1781); the name is ADR-0954's.
 ///
 /// **THE RENDERING IS ADR-0954's:** the user id with [`USER_ID_PREFIX`] removed,
 /// which is the lowercase hyphenated uuidv7 `iam-db` mints. The prefix is
@@ -215,21 +208,56 @@ pub fn account_segment(user_id: &str) -> Option<&str> {
     canonical.then_some(seg)
 }
 
-/// Whether *path* lies under the private root *seg* owns, SPELLED CANONICALLY:
-/// `local/<seg>` itself or anything beneath it, with `local` and `<seg>` both
-/// byte-exact (ADR-0954).
-///
-/// **BYTE-EXACT, ALTHOUGH THE STORE FOLDS CASE.** `uq_project_path` and
-/// `ck_project_class_path` fold ASCII case, so `LOCAL/<seg>/x` and an upper-case
-/// uuid are the same key as the canonical spelling, and [`is_private_class`]
-/// folds to agree with the engine about WHICH CLASS a row is in. This asks a
-/// different question — whether a registration names the caller's OWN root —
-/// and answers it only for the one spelling ADR-0954 defines. Every other
-/// spelling is refused rather than normalised, the rule this module applies to
-/// the whole grammar.
-pub fn is_under_own_root(path: &str, seg: &str) -> bool {
-    let mut segments = path.split('/');
-    segments.next() == Some(RESERVED_ROOT) && segments.next() == Some(seg)
+/// The kind a stored row is, computed from its owner and its name and never
+/// stored (`ProjectKind`, ADR-1781): no owner is ORG; an owner and a name
+/// whose first segment folds to `local` is LOCAL; any other owned name is
+/// PRIVATE. The fold is the engine's, so this agrees with
+/// `ck_project_local_owned` about which names are `local/`.
+pub fn kind_of(owned: bool, path: &str) -> ProjectKind {
+    match (owned, is_private_class(path)) {
+        (false, _) => ProjectKind::Org,
+        (true, true) => ProjectKind::Local,
+        (true, false) => ProjectKind::Private,
+    }
+}
+
+/// The kind an owned registration or rename asks for, checked against its
+/// name (ADR-1784). LOCAL is exactly `local/<one segment>`; PRIVATE is two or
+/// more segments whose first is not `local`. ORG is `FAILED_PRECONDITION`:
+/// the name may be fine, and what refuses it is that org rows come from
+/// `SyncProjects` alone (ADR-0936). Anything else is `INVALID_ARGUMENT`.
+/// `path` has passed [`validate`] already.
+pub fn owned_kind(what: &'static str, kind: i32, path: &str) -> Result<ProjectKind, Status> {
+    let segments = path.split('/').count();
+    match ProjectKind::try_from(kind) {
+        Ok(ProjectKind::Local) if is_private_class(path) && segments == 2 => Ok(ProjectKind::Local),
+        Ok(ProjectKind::Local) => Err(Status::invalid_argument(format!(
+            "{what} is {path:?}, and a LOCAL project is named `local/<folder>`: exactly one \
+             segment after `local/` (ADR-1784)"
+        ))),
+        Ok(ProjectKind::Private) if !is_private_class(path) && segments >= 2 => {
+            Ok(ProjectKind::Private)
+        }
+        Ok(ProjectKind::Private) => Err(Status::invalid_argument(format!(
+            "{what} is {path:?}, and a PRIVATE project is named like a repository: two or more \
+             segments, such as \"owner/repo\" or \"group/sub/repo\", not under `local/` \
+             (ADR-1781, ADR-1784)"
+        ))),
+        Ok(ProjectKind::Org) => Err(Status::failed_precondition(format!(
+            "{what} {path:?} was sent with kind ORG. Organisation projects are declared in the \
+             GitOps repository and written by the seeder through SyncProjects (ADR-0934, \
+             ADR-0936); this verb serves owned PRIVATE and LOCAL projects only"
+        ))),
+        Ok(ProjectKind::Unspecified) | Err(_) => Err(Status::invalid_argument(format!(
+            "kind is {kind}, which names no owned kind. Send PROJECT_KIND_PRIVATE or \
+             PROJECT_KIND_LOCAL (ADR-1784)"
+        ))),
+    }
+}
+
+/// The first segment of a validated path.
+pub fn first_segment(path: &str) -> &str {
+    path.split('/').next().unwrap_or(path)
 }
 
 /// Every character a path segment may contain.

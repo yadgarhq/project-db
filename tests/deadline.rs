@@ -135,7 +135,7 @@ async fn every_rpc_that_reaches_the_store_answers_deadline_exceeded_inside_the_c
         "RegisterProject",
         db.register_as(
             Some(REGISTER_CALLER),
-            w.registration(&format!("local/{U1_SEG}/probe"), "", U1, None, ""),
+            w.registration("local/probe", "", U1, None, ""),
             Deadline::after(BUDGET),
         ),
     )

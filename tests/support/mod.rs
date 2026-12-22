@@ -66,17 +66,11 @@ pub const FIXTURE_REPO: &str = "pangolin-7c21/seed-repo";
 
 /// The `source_repo` a fixture sends for *path* when the test is not about it.
 ///
-/// **STATED HERE RATHER THAN IMPORTED FROM `write::register`**, the same argument
-/// [`class_of`] makes: a fixture that borrowed the derivation could not fail when
-/// the derivation is wrong. The rule is the contract's own — REQUIRED for the org
-/// class, ABSENT for the private class, where absence is the empty string because
-/// proto3 gives a bare `string` no presence bit.
-pub fn default_source_repo(path: &str) -> &'static str {
-    if is_private_path(path) {
-        ""
-    } else {
-        FIXTURE_REPO
-    }
+/// **ALWAYS EMPTY SINCE ADR-1784**: `RegisterProject` registers owned rows
+/// only, and an owned row carries an owner, never a repository. Kept as a
+/// function so a test that states what the harness sent reads it from here.
+pub fn default_source_repo(_path: &str) -> &'static str {
+    ""
 }
 
 /// The pool every fixture opens.
@@ -228,6 +222,7 @@ impl World {
             instance_id: "i-1".into(),
             request_id: "r-1".into(),
             owner_reads_own_record: None,
+            project_ids: Vec::new(),
         })
     }
 
@@ -318,7 +313,152 @@ impl World {
             path: path.into(),
             display_name: display_name.into(),
             source_repo: source_repo.into(),
+            kind: kind_of(path) as i32,
         }
+    }
+
+    /// A `RegisterProject` for `user` stating `kind` EXACTLY, the door every
+    /// assertion about the kind goes through (PX2, ADR-1784).
+    pub async fn register_kind(
+        &self,
+        path: &str,
+        kind: ProjectKind,
+        user: &str,
+        key: Option<&str>,
+    ) -> Result<RegisterProjectResponse, Status> {
+        let mut req = self.registration(path, path, user, key, "");
+        req.kind = kind as i32;
+        self.db
+            .register_as(
+                Some(yadgar_project_db::service::REGISTER_CALLER),
+                req,
+                yadgar_dial::Deadline::none(),
+            )
+            .await
+    }
+
+    /// The id of `user`'s new owned row at `path`, kind from the name.
+    pub async fn own(&self, path: &str, user: &str) -> String {
+        self.register_kind(path, kind_of(path), user, None)
+            .await
+            .expect("register an owned row")
+            .meta
+            .expect("meta")
+            .id
+    }
+
+    /// `ResolveProject` as `user` sees it; `None` sends no Scope (the boot load).
+    pub async fn resolve_for(
+        &self,
+        candidate: &str,
+        user: Option<&str>,
+    ) -> Result<ResolveProjectResponse, Status> {
+        self.db
+            .resolve_project(Request::new(ResolveProjectRequest {
+                scope: user.and_then(|u| self.scope("", u)),
+                candidate_path: candidate.into(),
+            }))
+            .await
+            .map(|r| r.into_inner())
+    }
+
+    /// `GetProject` as `user` sees it; `None` sends no Scope.
+    pub async fn get_for(&self, path: &str, user: Option<&str>) -> Result<Project, Status> {
+        self.db
+            .get_project(Request::new(GetProjectRequest {
+                scope: user.and_then(|u| self.scope("", u)),
+                path: path.into(),
+            }))
+            .await
+            .map(|r| r.into_inner().project.expect("project"))
+    }
+
+    /// `RenameProject` as `project` sends it, for `user`.
+    pub async fn rename_as(
+        &self,
+        from: &str,
+        to: &str,
+        expect_version: u64,
+        user: &str,
+        key: Option<&str>,
+    ) -> Result<RenameProjectResponse, Status> {
+        self.db
+            .rename_as(
+                Some(yadgar_project_db::service::REGISTER_CALLER),
+                RenameProjectRequest {
+                    idempotency: key.map(|k| Idempotency { key: k.into() }),
+                    scope: self.scope("", user),
+                    from_path: from.into(),
+                    to_path: to.into(),
+                    expect_version,
+                },
+                yadgar_dial::Deadline::none(),
+            )
+            .await
+    }
+
+    /// `ArchiveProject` as `project` sends it, for `user`.
+    pub async fn archive_as(
+        &self,
+        path: &str,
+        expect_version: u64,
+        user: &str,
+    ) -> Result<ArchiveProjectResponse, Status> {
+        self.db
+            .archive_as(
+                Some(yadgar_project_db::service::REGISTER_CALLER),
+                ArchiveProjectRequest {
+                    idempotency: None,
+                    scope: self.scope("", user),
+                    path: path.into(),
+                    expect_version,
+                },
+                yadgar_dial::Deadline::none(),
+            )
+            .await
+    }
+
+    /// `UnarchiveProject` as `project` sends it, for `user`.
+    pub async fn unarchive_as(
+        &self,
+        path: &str,
+        expect_version: u64,
+        user: &str,
+    ) -> Result<UnarchiveProjectResponse, Status> {
+        self.db
+            .unarchive_as(
+                Some(yadgar_project_db::service::REGISTER_CALLER),
+                UnarchiveProjectRequest {
+                    idempotency: None,
+                    scope: self.scope("", user),
+                    path: path.into(),
+                    expect_version,
+                },
+                yadgar_dial::Deadline::none(),
+            )
+            .await
+    }
+
+    /// The stored (status, version) of the row with this id.
+    pub async fn row_state(&self, id: &str) -> (i8, u64) {
+        sqlx::query_as("SELECT status, version FROM project WHERE id = ?")
+            .bind(id)
+            .fetch_one(&self.pool)
+            .await
+            .expect("row state")
+    }
+
+    /// An alias owned by `owner` (`""` for an org alias), written straight in.
+    pub async fn seed_owned_alias(&self, alias_path: &str, project_id: &str, owner: &str) {
+        sqlx::query(
+            "INSERT INTO project_alias (owner_key, alias_path, project_id) VALUES (?, ?, ?)",
+        )
+        .bind(owner)
+        .bind(alias_path)
+        .bind(project_id)
+        .execute(&self.pool)
+        .await
+        .expect("seed owned alias");
     }
 
     /// Put a project at *path* and answer with its id, which is what most tests
@@ -812,6 +952,7 @@ impl World {
                 instance_id: String::new(),
                 request_id: "r-sync".into(),
                 owner_reads_own_record: None,
+                project_ids: Vec::new(),
             }),
             roots: roots.to_vec(),
             projects: projects.to_vec(),
@@ -922,6 +1063,16 @@ fn class_of(path: &str, actor: &str) -> (Option<String>, Option<String>, i8) {
 /// Is *path* in the PRIVATE class? The engine's `LIKE 'local/%'` under a
 /// case-folding collation, and `crate::path::is_private_class`, spelled a third
 /// time — deliberately, for the reason [`class_of`] gives.
+/// The kind a name implies for an owned registration: `local/...` is LOCAL,
+/// anything else PRIVATE.
+pub fn kind_of(path: &str) -> ProjectKind {
+    if is_private_path(path) {
+        ProjectKind::Local
+    } else {
+        ProjectKind::Private
+    }
+}
+
 fn is_private_path(path: &str) -> bool {
     path.split_once('/')
         .is_some_and(|(root, _)| root.eq_ignore_ascii_case("local"))
