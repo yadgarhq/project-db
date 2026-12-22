@@ -18,7 +18,7 @@ use support::*;
 use yadgar_project_db::pb::yadgar::project::v1::Project;
 
 /// A private-class path: `local/<account>/<path>` (ADR-0605).
-const PRIVATE: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc2/notes";
+const PRIVATE: &str = "local/notes";
 
 fn owner(p: &Project) -> &str {
     p.meta.as_ref().expect("meta").owner_user_id.as_str()
@@ -45,11 +45,7 @@ async fn list_reports_a_private_rows_owner_and_an_empty_owner_on_an_org_row() {
         U2,
         "a private row reports its registrant as its owner, not the reader"
     );
-    assert_eq!(
-        owner(by_path(&all, A)),
-        "",
-        "an org row has no owner (ck_project_class_path keeps it NULL)"
-    );
+    assert_eq!(owner(by_path(&all, A)), "", "an org row has no owner");
 }
 
 #[tokio::test]
@@ -62,14 +58,15 @@ async fn get_reports_the_same_owner_list_reports_for_both_classes() {
 
     let all = w.list("").await;
     for path in [PRIVATE, A] {
-        let got = w.get(path).await.expect("get");
+        // As U2 sees it: a private row is in its owner's set only (ADR-1781).
+        let got = w.get_for(path, Some(U2)).await.expect("get");
         assert_eq!(
             owner(&got),
             owner(by_path(&all, path)),
             "GetProject and ListProjects disagree on the owner of {path}"
         );
     }
-    assert_eq!(owner(&w.get(PRIVATE).await.expect("get")), U2);
+    assert_eq!(owner(&w.get_for(PRIVATE, Some(U2)).await.expect("get")), U2);
 }
 
 /// `RegisterProject` writes private rows only (ADR-0936), and the owner it
@@ -89,7 +86,7 @@ async fn the_register_answer_reports_the_owner_it_stored() {
     );
     assert_eq!(
         meta.owner_user_id,
-        owner(&w.get(PRIVATE).await.expect("get")),
+        owner(&w.get_for(PRIVATE, Some(U2)).await.expect("get")),
         "the register answer and GetProject disagree on the owner"
     );
 }

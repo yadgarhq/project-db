@@ -49,13 +49,14 @@ mod support;
 use support::*;
 
 use yadgar_project_db::pb::yadgar::common::v1::Visibility;
+use yadgar_project_db::pb::yadgar::project::v1::ProjectKind;
 
 /// An org-class path under the fixture root. Not `local`-anything.
 const ORG: &str = "pangolin-7c21/class-org";
 /// A private-class path: `local/<account>/<path>` (ADR-0605).
-const PRIVATE: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/thing";
+const PRIVATE: &str = "local/thing";
 /// The same private path in a spelling the collation must fold.
-const PRIVATE_SHOUTED: &str = "LOCAL/0192f3a4-5b6c-7d8e-9f01-23456789abc1/thing";
+const PRIVATE_SHOUTED: &str = "LOCAL/thing";
 /// An uppercase private path under a DIFFERENT account.
 ///
 /// **IT CANNOT BE [`PRIVATE_SHOUTED`], and the reason is the property under test.**
@@ -121,19 +122,15 @@ async fn a_row_in_two_classes_is_refused_by_the_engine() {
     refused_by(&err, "ck_project_class");
 }
 
-/// An ORG path carrying an owner — the disagreement the second CHECK exists for.
-///
-/// Without it, this row is storable, and then `yadgarhq/docs` has an owner while
-/// its path says it is organisational. Every reader picking a different column
-/// gets a different answer about who may write there.
+/// A REPO NAME CARRYING AN OWNER IS A PRIVATE PROJECT NOW (ADR-1781), so the
+/// engine accepts it: `ck_project_class_path`, which tied an owner to the
+/// `local/` prefix, is gone (migration 8).
 #[tokio::test]
-async fn an_org_path_with_an_owner_is_refused_by_the_engine() {
+async fn a_repo_name_with_an_owner_is_a_private_row() {
     let w = World::fresh("project_db_class_org_owned").await;
-    let err = w
-        .insert_class_row(ORG, None, Some(U1))
+    w.insert_class_row(ORG, None, Some(U1))
         .await
-        .expect_err("an owner belongs to the private class, and this path is not in it");
-    refused_by(&err, "ck_project_class_path");
+        .expect("an owned repo name is the PRIVATE kind");
 }
 
 /// A PRIVATE path carrying a source repository — the same disagreement inverted.
@@ -148,8 +145,8 @@ async fn a_private_path_with_a_source_repo_is_refused_by_the_engine() {
     let err = w
         .insert_class_row(PRIVATE, Some(REPO), None)
         .await
-        .expect_err("a `local/` path is the private class and takes an owner, not a repository");
-    refused_by(&err, "ck_project_class_path");
+        .expect_err("a `local/` path is the LOCAL class and takes an owner, not a repository");
+    refused_by(&err, "ck_project_local_owned");
 }
 
 /// **THE COLLATION TRIPWIRE, AND IT IS THE LOAD-BEARING ROW OF THIS FILE.**
@@ -178,10 +175,8 @@ async fn an_uppercase_private_path_with_a_source_repo_is_refused_because_the_eng
     let err = w
         .insert_class_row(PRIVATE_SHOUTED, Some(REPO), None)
         .await
-        .expect_err(
-            "the store folds ASCII case, so every spelling of `local/` is the private class",
-        );
-    refused_by(&err, "ck_project_class_path");
+        .expect_err("the store folds ASCII case, so every spelling of `local/` is the LOCAL class");
+    refused_by(&err, "ck_project_local_owned");
 }
 
 /// **BOTH DIRECTIONS, or the CHECKs are proved only to refuse.** A constraint
@@ -330,29 +325,18 @@ async fn the_namespace_anchor_names_the_repository_that_governs_it_rather_than_i
     );
 }
 
-/// **AN ORG REGISTRATION IS REFUSED, WHETHER OR NOT IT NAMES A REPOSITORY, AND
-/// NO ROW LANDS.**
-///
-/// `RegisterProject` used to register an org path when it named a
-/// `source_repo` and refuse it `INVALID_ARGUMENT` when it did not. ADR-0936
-/// made `SyncProjects` the one writer of the org class, so `RegisterProject`
-/// now refuses EVERY org-class path `FAILED_PRECONDITION` — and the
-/// requirement that an org row names its repository lives in the sync, where
-/// `tests/sync.rs` pins it.
-///
-/// **DRIVEN THROUGH `register_with_repo`**, with an explicit repository and
-/// with `""`, so neither the fixture's default nor its absence decides it.
+/// **AN ORG REGISTRATION IS REFUSED AND NO ROW LANDS.** `SyncProjects` is the
+/// one writer of the org class (ADR-0936), so `RegisterProject` refuses kind
+/// ORG with `FAILED_PRECONDITION` (ADR-1784), and the requirement that an org
+/// row names its repository lives in the sync, where `tests/sync.rs` pins it.
 #[tokio::test]
 async fn an_org_registration_is_refused_and_lands_nothing() {
     let w = World::fresh("project_db_class_org_no_repo").await;
-
-    for repo in ["", REPO] {
-        let err = w
-            .register_with_repo(ORG, "", repo)
-            .await
-            .expect_err("RegisterProject registers the private class only");
-        assert_eq!(err.code(), tonic::Code::FailedPrecondition, "repo {repo:?}");
-    }
+    let err = w
+        .register_kind(ORG, ProjectKind::Org, U1, None)
+        .await
+        .expect_err("RegisterProject registers owned rows only");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
     assert_eq!(
         w.row_count(ORG).await,
         0,

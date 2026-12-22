@@ -21,7 +21,7 @@ use yadgar_project_db::pb::yadgar::project::v1::{
 
 /// A private path in `U1`'s own account, so a registration of it is refused
 /// for no reason but the absent `Scope`.
-const PRIVATE: &str = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/scope-probe";
+const PRIVATE: &str = "local/scope-probe";
 
 /// `GetProject` is a read like the other two: `src/read.rs`'s `get` bound the
 /// `Scope` as `_scope` and never read it. It has no caller today (`project`
@@ -74,6 +74,7 @@ async fn the_writes_still_refuse_an_absent_scope() {
                 path: PRIVATE.into(),
                 display_name: "Probe".into(),
                 source_repo: String::new(),
+                kind: support::kind_of(PRIVATE) as i32,
             },
             yadgar_dial::Deadline::none(),
         )

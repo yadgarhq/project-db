@@ -43,7 +43,7 @@ fn a_project_beneath_the_reserved_root_and_a_look_alike_are_both_allowed() {
     }
 }
 
-/// [`is_private_class`] answers the same question `ck_project_class_path`
+/// [`is_private_class`] answers the same question `ck_project_local_owned`
 /// asks, and the two must never disagree.
 ///
 /// **THE LITERALS ARE SPELLED OUT RATHER THAN BUILT FROM
@@ -99,10 +99,8 @@ fn the_reserved_root_is_still_a_legal_path_to_the_grammar() {
 /// **A BYTE-EXACT REFUSAL LEAVES THE DOOR OPEN ONE SHIFT KEY AWAY.**
 /// `project.path` collates `utf8mb4_general_ci` (`crate::schema`,
 /// migration 4), which is case-insensitive. So
-/// `uq_project_path` holds ONE slot for every ASCII-case spelling of the
-/// segment, and a registration at `LOCAL` occupies the reserved slot for
-/// ever: `crate::write` holds both `RenameProject` and `ArchiveProject` at
-/// `UNIMPLEMENTED` in this release, so nothing can retire it.
+/// the unique index holds ONE slot for every ASCII-case spelling of the
+/// segment, and a registration at `LOCAL` would occupy the reserved slot.
 ///
 /// **THE REFUSAL NAMES WHAT THE CALLER SENT, NOT THE CONSTANT.** Echoing
 /// `local` back at somebody who typed `LOCAL` is the quiet rewriting of an
@@ -129,7 +127,7 @@ fn every_ascii_case_spelling_of_the_reserved_root_is_refused_and_named() {
 /// **THE GUARD IS COMPLETE ONLY BECAUSE THIS ALPHABET IS ASCII-ONLY, AND
 /// THIS TEST IS WHAT KEEPS THAT TRUE.** `project.path` collates
 /// `utf8mb4_general_ci` — case-insensitive AND accent-insensitive — so
-/// any two spellings that collate equal share one `uq_project_path` slot.
+/// any two spellings that collate equal share one unique-index slot.
 /// [`refuse_reserved_root`] answers only the CASE half of that, with
 /// `eq_ignore_ascii_case`. The accent half needs no answer, and the reason is
 /// this set rather than that function: no accented character can appear in a
@@ -292,26 +290,45 @@ fn a_canonical_user_id_owns_its_lowercase_uuid_and_nothing_else_owns_a_segment()
     }
 }
 
-/// The caller's own root, spelled exactly: `local/<seg>` and beneath it.
+/// The class is computed from the owner and the name (ADR-1781).
 #[test]
-fn only_the_canonical_spelling_of_the_callers_own_root_is_under_it() {
-    let seg = "0192f3a4-5b6c-7d8e-9f01-23456789abc1";
-    for inside in [
-        "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1",
-        "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/home/max/git/alpha",
+fn the_kind_is_computed_from_the_owner_and_the_name() {
+    assert_eq!(kind_of(false, "acme/x"), ProjectKind::Org);
+    assert_eq!(kind_of(true, "local/notes"), ProjectKind::Local);
+    assert_eq!(kind_of(true, "LOCAL/notes"), ProjectKind::Local);
+    assert_eq!(kind_of(true, "torvalds/linux"), ProjectKind::Private);
+    assert_eq!(kind_of(true, "locals/x"), ProjectKind::Private);
+}
+
+/// A name must fit the kind it is registered as (ADR-1784).
+#[test]
+fn an_owned_kind_admits_only_its_own_grammar() {
+    let local = ProjectKind::Local as i32;
+    let private = ProjectKind::Private as i32;
+    assert_eq!(
+        owned_kind("path", local, "local/x").ok(),
+        Some(ProjectKind::Local)
+    );
+    assert_eq!(
+        owned_kind("path", private, "a/b").ok(),
+        Some(ProjectKind::Private)
+    );
+    assert_eq!(
+        owned_kind("path", private, "a/b/c").ok(),
+        Some(ProjectKind::Private)
+    );
+    for (kind, path) in [
+        (local, "local/a/b"),
+        (local, "acme/x"),
+        (private, "local/x"),
+        (private, "LOCAL/x"),
+        (private, "x"),
+        (ProjectKind::Unspecified as i32, "a/b"),
+        (99, "a/b"),
     ] {
-        assert!(is_under_own_root(inside, seg), "{inside}");
+        let err = owned_kind("path", kind, path).expect_err(path);
+        assert_eq!(err.code(), tonic::Code::InvalidArgument, "{kind} {path}");
     }
-    for outside in [
-        "local",
-        "local/0192f3a4-5b6c-7d8e-9f01-23456789abc2/x",
-        "local/0192F3A4-5B6C-7D8E-9F01-23456789ABC1/x",
-        "LOCAL/0192f3a4-5b6c-7d8e-9f01-23456789abc1/x",
-        "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1x/y",
-        "local/0192f3a4-5b6c-7d8e-9f01-23456789abc",
-        "locals/0192f3a4-5b6c-7d8e-9f01-23456789abc1",
-        "acme/0192f3a4-5b6c-7d8e-9f01-23456789abc1",
-    ] {
-        assert!(!is_under_own_root(outside, seg), "{outside}");
-    }
+    let err = owned_kind("path", ProjectKind::Org as i32, "a/b").expect_err("org");
+    assert_eq!(err.code(), tonic::Code::FailedPrecondition);
 }

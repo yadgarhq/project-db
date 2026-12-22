@@ -24,20 +24,16 @@
 //! - `last_seen_at` is DEBOUNCED, not written per request (D52). Its only
 //!   consumer is D47's notice expiry, which reasons in days.
 //!
-//! **TWO CONTRACTED VERBS ANSWER `UNIMPLEMENTED` IN THIS RELEASE.**
-//! `RenameProject` and `ArchiveProject` refuse with the reason written out: an
-//! alias keeps a stored `Meta.project_id` VALID but does not keep it CURRENT,
-//! and the job that retags the records already carrying an old path does not
-//! exist — so either verb shipped today would leave those records readable and
-//! absent from every view of the project they belong to. `src/write.rs` carries
-//! the whole argument. Organisation-level projects are defined by GitOps rather
-//! than created on demand (D43): the D35 seeder writes them through
-//! `project`, which relays to this store's `SyncProjects` (ADR-0936).
-//! `RegisterProject` registers a private `local/<account>/...` path only, and
-//! only under the registrant's own segment: `scope.user_id` with
-//! `yadgar:user:` removed, which must be a canonical lowercase uuidv7
-//! (ADR-0954). Like `SyncProjects`, it admits only `project`'s client leaf
-//! (ADR-1007).
+//! **A NAME IS A PER-CALLER LABEL; EVERY STORE KEEPS THE ID (ADR-1781).**
+//! A name is unique among org rows and per owner among owned rows, and
+//! `ResolveProject` and `GetProject` answer from the caller's set: every org
+//! row plus the rows `scope.user_id` owns. Organisation-level projects are
+//! defined by GitOps rather than created on demand (D43): the D35 seeder writes
+//! them through `project`, which relays to this store's `SyncProjects`
+//! (ADR-0936). `RegisterProject`, `RenameProject`, `ArchiveProject` and
+//! `UnarchiveProject` serve owned (PRIVATE or LOCAL) rows only, with the owner
+//! taken from `scope.user_id` (ADR-1784, ADR-1785). Like `SyncProjects`, they
+//! admit only `project`'s client leaf (ADR-1007).
 //!
 //! **ADR-0227: an identity is never derived.** A caller supplies a path or the
 //! call is refused. Nothing here trims, lowercases, normalises or invents one,

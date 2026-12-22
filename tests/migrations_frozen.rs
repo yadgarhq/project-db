@@ -10,7 +10,7 @@
 use sha2::{Digest, Sha256};
 use yadgar_project_db::schema;
 
-const FROZEN: [(u64, &str, &str); 6] = [
+const FROZEN: [(u64, &str, &str); 7] = [
     (
         1,
         "create_project",
@@ -41,6 +41,12 @@ const FROZEN: [(u64, &str, &str); 6] = [
         "project_class_columns",
         "809bdb9c6917782867e512132146b0fcc917c7ad8eafe6e39d11d8bdf32728a7",
     ),
+    // PX2 (yaadgaar #1074): migration 7 as origin/main carried it at 9cd03c4.
+    (
+        7,
+        "project_grant",
+        "c4018e14fcba2bbee942ed851cd2bf0f5a34dc3cdc4cdfa6f4a721049678dac3",
+    ),
 ];
 
 fn hex(sql: &str) -> String {
@@ -69,10 +75,10 @@ fn red_08_every_earlier_migration_is_unchanged() {
 }
 
 #[test]
-fn migration_7_is_the_grant_table_and_is_the_last() {
+fn migration_8_is_owned_names_and_is_the_last() {
     let set = schema::migrations().expect("set");
-    assert_eq!(set.versions(), vec![1, 2, 3, 4, 5, 6, 7]);
-    let all: Vec<_> = set.pending_after(6).collect();
+    assert_eq!(set.versions(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+    let all: Vec<_> = set.pending_after(7).collect();
     assert_eq!(all.len(), 1);
-    assert_eq!(all[0].name, "project_grant");
+    assert_eq!(all[0].name, "project_owned_names");
 }

@@ -1,6 +1,6 @@
 //! `ResolveProject`, `GetProject` and `ListProjects`.
 
-use sqlx::MySqlConnection;
+use sqlx::{MySqlConnection, Row};
 use tonic::Status;
 use yadgar_dial::Deadline;
 
@@ -10,6 +10,8 @@ use crate::pooled::Pooled;
 use crate::rows::{row_to_project, COLUMNS};
 use crate::service::ProjectDb;
 use crate::sql::{holes, internal, subtree, ESCAPE};
+
+mod grants;
 
 /// D56 bounds reads: an unbounded page is how one caller takes the whole table.
 ///
@@ -36,6 +38,10 @@ impl ProjectDb {
     /// registers it. The soft failure is made VISIBLE rather than silent:
     /// `exact` is false, and the caller surfaces that as a D39 notice naming the
     /// id to register. Only when NO ancestor is registered does this refuse.
+    ///
+    /// **PER CALLER (ADR-1781).** The candidate set is every org row plus the
+    /// rows `scope.user_id` owns, live names and aliases alike; another user's
+    /// rows are never in it. With no Scope (the boot load) only org rows match.
     ///
     /// **AN ANCESTOR IS FOUND THROUGH AN ALIAS TOO.** A rename is an alias and
     /// never a rewrite (D53), so renaming `<root>/wfm` leaves every descendant
@@ -84,29 +90,19 @@ impl ProjectDb {
             .into_iter()
             .filter(|ancestor| !ancestor.eq_ignore_ascii_case(path::RESERVED_ROOT))
             .collect();
+        let user = req.scope.as_ref().map_or("", |s| s.user_id.as_str());
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
-        let found = ancestor_rows(conn.conn(), &chain).await?;
+        let found = ancestor_rows(conn.conn(), &chain, user).await?;
 
-        // THE DEEPEST MATCH WINS, and the ancestor chain is a chain of strict
-        // prefixes, so the longest `matched` IS the deepest. A live path beats
-        // an alias at the same depth: the write path refuses a registration that
-        // collides with an alias, so the tie should be unreachable, and a
-        // deterministic answer is what stops an unreachable case from becoming a
-        // coin-flip if it ever becomes reachable.
-        let best = found
-            .iter()
-            .max_by_key(|(matched, _, _, via_alias, _)| (matched.len(), -*via_alias))
-            .ok_or_else(|| {
-                Status::not_found(format!(
-                    "no registered project matches {:?} or any ancestor of it. Nothing is ever \
-                     auto-created here: registration is an administrative act, through GitOps or \
-                     the CLI, and never an agent operation (D52). Register the path, or a parent \
-                     of it, and retry",
-                    req.candidate_path
-                ))
-            })?;
-
-        let (matched, resolved, status, via_alias, source_repo) = best;
+        let best = deepest(&found, &req.candidate_path)?;
+        let Walked {
+            matched,
+            resolved,
+            status,
+            via_alias,
+            source_repo,
+            id,
+        } = best;
         // ASCII CASE IS FOLDED HERE FOR THE THIRD TIME IN THIS RESOLUTION, AND
         // ALL THREE MUST STAY THE SAME COMPARISON — the reserved-segment refusal
         // above, the chain filter above, and this. `matched` is a value the
@@ -161,6 +157,7 @@ impl ProjectDb {
             // interpolate it into prose. No sentinel is invented here; a
             // sentinel would be a value a consumer could print.
             source_repo: source_repo.clone().unwrap_or_default(),
+            id: id.clone(),
         })
     }
 
@@ -187,29 +184,40 @@ impl ProjectDb {
 
         // AUDIT: the interpolation is this module's own column list; every
         // caller value is a bound parameter.
+        // PER CALLER (ADR-1781): org rows and the caller's own, for live names
+        // and aliases alike. Two rows at the best rank are refused, as in
+        // `resolve`.
+        let user = req.scope.as_ref().map_or("", |s| s.user_id.as_str());
         let sql = format!(
-            "SELECT {COLUMNS} FROM project
-              WHERE path = ?
-                 OR id = (SELECT project_id FROM project_alias WHERE alias_path = ?)
-              ORDER BY CASE WHEN path = ? THEN 0 ELSE 1 END
-              LIMIT 1"
+            "SELECT {COLUMNS}, CASE WHEN path = ? THEN 0 ELSE 1 END AS rank_ FROM project
+              WHERE owner_key IN ('', ?)
+                AND (path = ?
+                     OR id IN (SELECT a.project_id FROM project_alias a
+                                WHERE a.alias_path = ? AND a.owner_key = project.owner_key))
+              ORDER BY rank_
+              LIMIT 2"
         );
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
-        let row = sqlx::query(sqlx::AssertSqlSafe(sql))
+        let rows = sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(&req.path)
+            .bind(user)
             .bind(&req.path)
             .bind(&req.path)
-            .bind(&req.path)
-            .fetch_optional(conn.conn())
+            .fetch_all(conn.conn())
             .await
-            .map_err(internal)?
-            .ok_or_else(|| {
-                Status::not_found(format!(
-                    "no project is registered at {:?}, and it is not a former path of one",
-                    req.path
-                ))
-            })?;
+            .map_err(internal)?;
+        let rank = |r: &sqlx::mysql::MySqlRow| r.try_get::<i64, _>("rank_").map_err(internal);
+        let row = match rows.as_slice() {
+            [] => Err(Status::not_found(format!(
+                "no project is registered at {:?} for you, and it is not a former path of one",
+                req.path
+            ))),
+            [one] => Ok(one),
+            [a, b, ..] if rank(a)? == rank(b)? => Err(crate::write::ambiguous(&req.path)),
+            [a, ..] => Ok(a),
+        }?;
 
-        let project = Self::with_aliases(conn.conn(), vec![row_to_project(&row)?]).await?;
+        let project = Self::with_aliases(conn.conn(), vec![row_to_project(row)?]).await?;
         let project = Self::with_grants(conn.conn(), project).await?;
         Ok(GetProjectResponse {
             project: project.into_iter().next(),
@@ -239,16 +247,17 @@ impl ProjectDb {
             sql.push_str(" AND status = ?");
         }
         if !req.page_token.is_empty() {
-            // Keyset, not OFFSET. `path` is UNIQUE and is the sort key, so a
-            // page boundary is a value rather than a count — which is what keeps
-            // a row from being skipped or repeated when the registry changes
-            // between pages.
-            sql.push_str(" AND path > ?");
+            // Keyset, not OFFSET, so a row is neither skipped nor repeated when
+            // the registry changes between pages. The key is (path, owner_key),
+            // which `uq_project_owner_path` makes unique: since ADR-1781 two
+            // owners may hold one name, and a key on `path` alone would skip
+            // the second of them at a page boundary.
+            sql.push_str(" AND (path, owner_key) > (?, ?)");
         }
         // One more than asked for, purely to learn whether a next page exists.
         // Returning a token unconditionally would read as "there is more" on the
         // final page and cost the caller a round trip to find out otherwise.
-        sql.push_str(" ORDER BY path LIMIT ?");
+        sql.push_str(" ORDER BY path, owner_key LIMIT ?");
 
         let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
         if !req.under_path.is_empty() {
@@ -258,7 +267,13 @@ impl ProjectDb {
             query = query.bind(status as i8);
         }
         if !req.page_token.is_empty() {
-            query = query.bind(&req.page_token);
+            // `<path> <owner_key>`; a path holds no space. A token without one
+            // is the old shape, a path alone, and means the org partition.
+            let (after, owner) = req
+                .page_token
+                .split_once(' ')
+                .unwrap_or((req.page_token.as_str(), ""));
+            query = query.bind(after.to_string()).bind(owner.to_string());
         }
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
         let mut rows = query
@@ -277,7 +292,10 @@ impl ProjectDb {
         let projects = Self::with_grants(conn.conn(), projects).await?;
 
         let next_page_token = match projects.last() {
-            Some(last) if more => last.path.clone(),
+            Some(last) if more => {
+                let owner = last.meta.as_ref().map_or("", |m| m.owner_user_id.as_str());
+                format!("{} {owner}", last.path)
+            }
             _ => String::new(),
         };
         Ok(ListProjectsResponse {
@@ -344,56 +362,6 @@ impl ProjectDb {
     }
 }
 
-impl ProjectDb {
-    /// Fill in `Project.grants` for a whole page, in ONE statement, for the
-    /// reason [`Self::with_aliases`] exists: a repeated field no read path
-    /// fills decodes as empty, which is legal, so a dropped grant would be
-    /// silent (team access stage 4). Each row's OWN grants only; inheritance
-    /// is the reader's to compute. Ordered by team id, so a page renders the
-    /// same twice. ORG ROWS ONLY (ruling 7): a grant row naming a private row
-    /// can only be a store defect, and it is never read.
-    async fn with_grants(
-        conn: &mut MySqlConnection,
-        mut projects: Vec<Project>,
-    ) -> Result<Vec<Project>, Status> {
-        let ids: Vec<String> = projects
-            .iter()
-            .filter_map(|p| p.meta.as_ref().map(|m| m.id.clone()))
-            .collect();
-        if ids.is_empty() {
-            return Ok(projects);
-        }
-        // AUDIT: the interpolation is a count of `?` placeholders; every value
-        // is bound.
-        let sql = format!(
-            "SELECT g.project_id, g.team_id, g.level FROM project_grant g
-               JOIN project p ON p.id = g.project_id
-              WHERE g.project_id IN ({}) AND p.owner_user_id IS NULL
-              ORDER BY g.team_id",
-            holes(ids.len())
-        );
-        let mut query = sqlx::query_as::<_, (String, String, i8)>(sqlx::AssertSqlSafe(sql));
-        for id in &ids {
-            query = query.bind(id);
-        }
-        let rows = query.fetch_all(conn).await.map_err(internal)?;
-        for project in &mut projects {
-            let Some(id) = project.meta.as_ref().map(|m| m.id.as_str()) else {
-                continue;
-            };
-            project.grants = rows
-                .iter()
-                .filter(|(project_id, _, _)| project_id == id)
-                .map(|(_, team_id, level)| DeclaredGrant {
-                    team_id: team_id.clone(),
-                    level: i32::from(*level),
-                })
-                .collect();
-        }
-        Ok(projects)
-    }
-}
-
 /// The two-arm walk, in one round trip, as the statement and its binds.
 ///
 /// ONE ROUND TRIP FOR THE WHOLE WALK. A loop that queries per level costs
@@ -402,8 +370,9 @@ impl ProjectDb {
 /// them would let the walk step over a live parent. One statement sees
 /// one snapshot.
 ///
-/// `matched` is what was found, `resolved` is the live path it names, and
-/// the two differ exactly when an alias was followed.
+/// **PER CALLER**: both arms keep org rows (`owner_key = ''`) and `user`'s
+/// own; an empty `user` (no Scope) keeps org rows only (ADR-1781). An alias
+/// whose owner is not its row's owner is a store defect and matches nobody.
 ///
 /// **`source_repo` IS SELECTED FROM `p` IN BOTH ARMS, AND THE SECOND ARM IS THE
 /// ONE THAT GETS FORGOTTEN.** The alias arm already joins `project`, so the
@@ -425,26 +394,71 @@ impl ProjectDb {
 async fn ancestor_rows(
     conn: &mut MySqlConnection,
     chain: &[&str],
-) -> Result<Vec<(String, String, i8, i64, Option<String>)>, Status> {
+    user: &str,
+) -> Result<Vec<Walked>, Status> {
     let holes = holes(chain.len());
     let sql = format!(
         "SELECT p.path AS matched, p.path AS resolved, p.status AS status,
-                CAST(0 AS SIGNED) AS via_alias, p.source_repo AS source_repo
+                CAST(0 AS SIGNED) AS via_alias, p.source_repo AS source_repo, p.id AS id
            FROM project p
-          WHERE p.path IN ({holes})
+          WHERE p.path IN ({holes}) AND p.owner_key IN ('', ?)
           UNION ALL
          SELECT a.alias_path AS matched, p.path AS resolved, p.status AS status,
-                CAST(1 AS SIGNED) AS via_alias, p.source_repo AS source_repo
+                CAST(1 AS SIGNED) AS via_alias, p.source_repo AS source_repo, p.id AS id
            FROM project_alias a
-           JOIN project p ON p.id = a.project_id
-          WHERE a.alias_path IN ({holes})"
+           JOIN project p ON p.id = a.project_id AND p.owner_key = a.owner_key
+          WHERE a.alias_path IN ({holes}) AND a.owner_key IN ('', ?)"
     );
-    let mut query =
-        sqlx::query_as::<_, (String, String, i8, i64, Option<String>)>(sqlx::AssertSqlSafe(sql));
-    for candidate in chain.iter().chain(chain.iter()) {
-        query = query.bind(*candidate);
+    let mut query = sqlx::query_as::<_, Walked>(sqlx::AssertSqlSafe(sql));
+    for arm in [chain, chain] {
+        for candidate in arm {
+            query = query.bind(*candidate);
+        }
+        query = query.bind(user);
     }
     query.fetch_all(conn).await.map_err(internal)
+}
+
+/// THE DEEPEST MATCH WINS, and the ancestor chain is a chain of strict
+/// prefixes, so the longest `matched` IS the deepest. A live path beats an alias
+/// at the same depth: the write path refuses a registration that collides with
+/// an alias, so the tie should be unreachable, and a deterministic answer is what
+/// stops an unreachable case from becoming a coin-flip if it ever becomes
+/// reachable.
+///
+/// **TWO ROWS AT THE BEST RANK** (an org row and an own row of one name) are
+/// unreachable through R2 and the sync guards. If a store holds them anyway,
+/// this refuses rather than picks one: the gateway fails closed on the same case
+/// (`PROJECT_AMBIGUOUS`).
+fn deepest<'a>(found: &'a [Walked], candidate: &str) -> Result<&'a Walked, Status> {
+    let rank = |w: &Walked| (w.matched.len(), -w.via_alias);
+    let best = found.iter().max_by_key(|w| rank(w)).ok_or_else(|| {
+        Status::not_found(format!(
+            "no registered project matches {candidate:?} or any ancestor of it for you. Nothing \
+             is ever auto-created here: registration is an administrative act, through GitOps \
+             or the CLI, and never an agent operation (D52). Register the path, or a parent of \
+             it, and retry"
+        ))
+    })?;
+    if found
+        .iter()
+        .any(|w| rank(w) == rank(best) && w.id != best.id)
+    {
+        return Err(crate::write::ambiguous(candidate));
+    }
+    Ok(best)
+}
+
+/// One row the walk found: `matched` is what was found, `resolved` is the live
+/// name it names, and the two differ exactly when an alias was followed.
+#[derive(sqlx::FromRow)]
+struct Walked {
+    matched: String,
+    resolved: String,
+    status: i8,
+    via_alias: i64,
+    source_repo: Option<String>,
+    id: String,
 }
 
 /// A page size the caller did not set is 0, which would return nothing and look

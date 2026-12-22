@@ -162,6 +162,12 @@ impl Rendered for ArchiveProjectResponse {
     }
 }
 
+impl Rendered for UnarchiveProjectResponse {
+    fn rendered(&self) -> String {
+        meta_words(self.meta.as_ref())
+    }
+}
+
 impl Rendered for GetProjectResponse {
     fn rendered(&self) -> String {
         self.project
@@ -183,8 +189,8 @@ impl Rendered for ListProjectsResponse {
 impl Rendered for ResolveProjectResponse {
     fn rendered(&self) -> String {
         format!(
-            "{} exact={} via_alias={} status={} {}",
-            self.resolved_path, self.exact, self.via_alias, self.status, self.source_repo
+            "{} {} exact={} via_alias={} status={} {}",
+            self.id, self.resolved_path, self.exact, self.via_alias, self.status, self.source_repo
         )
     }
 }
@@ -374,7 +380,9 @@ impl ProjectDbService for ProjectDb {
         &self,
         request: Request<RenameProjectRequest>,
     ) -> Result<Response<RenameProjectResponse>, Status> {
+        let caller = caller_common_name(&request);
         let request_id = request_id_of(&request);
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -384,7 +392,7 @@ impl ProjectDbService for ProjectDb {
         );
 
         call.run(
-            async move { self.rename(req).await },
+            async move { self.rename_as(caller.as_deref(), req, deadline).await },
             |r| envelope(r, 1),
             status_name,
         )
@@ -396,7 +404,9 @@ impl ProjectDbService for ProjectDb {
         &self,
         request: Request<ArchiveProjectRequest>,
     ) -> Result<Response<ArchiveProjectResponse>, Status> {
+        let caller = caller_common_name(&request);
         let request_id = request_id_of(&request);
+        let deadline = Deadline::of(&request);
         let req = request.into_inner();
         let call = Call::start(
             SERVICE,
@@ -406,7 +416,31 @@ impl ProjectDbService for ProjectDb {
         );
 
         call.run(
-            async move { self.archive(req).await },
+            async move { self.archive_as(caller.as_deref(), req, deadline).await },
+            |r| envelope(r, 1),
+            status_name,
+        )
+        .await
+        .map(Response::new)
+    }
+
+    async fn unarchive_project(
+        &self,
+        request: Request<UnarchiveProjectRequest>,
+    ) -> Result<Response<UnarchiveProjectResponse>, Status> {
+        let caller = caller_common_name(&request);
+        let request_id = request_id_of(&request);
+        let deadline = Deadline::of(&request);
+        let req = request.into_inner();
+        let call = Call::start(
+            SERVICE,
+            "UnarchiveProject",
+            Kind::Write,
+            tel_scope(&req.scope, request_id),
+        );
+
+        call.run(
+            async move { self.unarchive_as(caller.as_deref(), req, deadline).await },
             |r| envelope(r, 1),
             status_name,
         )

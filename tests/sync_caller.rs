@@ -282,7 +282,7 @@ async fn every_other_verifying_leaf_is_refused_before_the_store() {
 
 /// A private path [`U1`] may register: its own account segment.
 fn own_private_path() -> String {
-    format!("local/{U1_SEG}/sync-caller-probe")
+    "local/sync-caller-probe".to_string()
 }
 
 /// `project`'s leaf reaches the store, and the row is written.
@@ -300,8 +300,12 @@ async fn project_s_leaf_is_admitted_and_the_registration_applies() {
     let r = register_over_tls(port, &pki, pki.client("project-caller"), req)
         .await
         .expect("project-caller is admitted");
-    assert_eq!(r.meta.expect("meta").project_id, path);
-    assert_eq!(w.project_count().await, 1);
+    let meta = r.meta.expect("meta");
+    assert_eq!(
+        meta.project_id, meta.id,
+        "a project's Meta.project_id is its id"
+    );
+    assert_eq!(w.row_count(&path).await, 1);
 }
 
 /// Every OTHER verifying leaf is refused PERMISSION_DENIED, the seeder's and
@@ -328,6 +332,7 @@ async fn every_other_verifying_leaf_is_refused_registration_before_the_store() {
             path: own_private_path(),
             display_name: String::new(),
             source_repo: String::new(),
+            kind: 0,
         };
         let err = register_over_tls(port, &pki, pki.client(name), req)
             .await
@@ -351,6 +356,7 @@ fn probe() -> RegisterProjectRequest {
         path: own_private_path(),
         display_name: String::new(),
         source_repo: String::new(),
+        kind: 0,
     }
 }
 

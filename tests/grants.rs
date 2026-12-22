@@ -370,7 +370,7 @@ async fn red_06_an_unspecified_level_a_duplicate_team_or_a_bad_team_id_is_refuse
 #[tokio::test]
 async fn red_07_a_private_row_is_untouched_and_returns_no_grants() {
     let w = World::fresh("project_db_grants_private").await;
-    let private = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/tapir-notes";
+    let private = "local/tapir-notes";
     w.try_register(private, "notes").await.expect("register");
     w.sync(&[root(vec![grant(ADMINS, RW)])], &three(), false)
         .await
@@ -391,7 +391,7 @@ async fn red_07_a_private_row_is_untouched_and_returns_no_grants() {
 #[tokio::test]
 async fn red_07_a_grant_row_on_a_private_row_is_never_read_and_never_synced() {
     let w = World::fresh("project_db_grants_private_defect").await;
-    let private = "local/0192f3a4-5b6c-7d8e-9f01-23456789abc1/tapir-defect";
+    let private = "local/tapir-defect";
     w.try_register(private, "defect").await.expect("register");
     w.sync(&[root(vec![grant(ADMINS, RW)])], &three(), false)
         .await

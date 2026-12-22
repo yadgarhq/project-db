@@ -74,46 +74,40 @@ A declared path that differs from the stored one **by ASCII case only** is the
 same row. The stored spelling is kept: the path is the partition key on every
 record, and rewriting it is a rename (D53).
 
-`RegisterProject` is the **private-class** path (`local/...`, ledger 641). It
-refuses an org-class path with `FAILED_PRECONDITION`, so the two writers are
-disjoint by `ck_project_class`. Nothing in the estate calls it yet.
+## Owned names (ADR-1781, ADR-1784, ADR-1785)
 
-Like `SyncProjects`, it admits **only `project`'s client leaf**
-(`project-caller`, ADR-1007). Every other caller, and a call with no client
-certificate, is refused `PERMISSION_DENIED` before the path is validated or
-the pool is touched. Every module's leaf verifies against the same authority, so
-verification alone admits nobody.
+A project's name is a per-caller label; every other store keeps its id (the
+project URN). A name is unique among org rows and per owner among owned rows
+(`uq_project_owner_path (owner_key, path)`, migration 8), and the class is
+computed on every read as `Project.kind`: no owner is ORG; an owner and a
+`local/` name is LOCAL; any other owned name is PRIVATE.
 
-It registers a private path only under the **registrant's own account segment**
-(ADR-0954): `local/<account>/...`, where `<account>` is the attested
-`Scope.user_id` with `yadgar:user:` removed — the lowercase uuidv7. Any other
-`local/` path, including a case variant of the caller's own root, is refused
-`PERMISSION_DENIED`; a `user_id` that is not a canonical
-`yadgar:user:<lowercase uuidv7>` is refused `INVALID_ARGUMENT`. Both refusals
-come before the store is read, so the answer never depends on whether the path
-is registered.
+`ResolveProject` and `GetProject` answer from the caller's set: every org row
+plus the rows `scope.user_id` owns. With no Scope only org rows match.
 
-## `RenameProject` and `ArchiveProject` answer `UNIMPLEMENTED`
+`RegisterProject`, `RenameProject`, `ArchiveProject` and `UnarchiveProject`
+serve owned rows only, with the owner taken from `scope.user_id` (a canonical
+`yadgar:user:<lowercase uuidv7>`). Like `SyncProjects`, they admit **only
+`project`'s client leaf** (`project-caller`, ADR-1007); every other caller is
+refused `PERMISSION_DENIED` before the request is validated or the pool is
+touched.
 
-**Rename is held back on a data argument, not an effort one.** An alias keeps a
-stored `Meta.project_id` valid. It does not keep it CURRENT. Every memory, wiki
-page, ADR and task already stamped with a project path goes on carrying it, and
-the job that retags them does not exist. So a rename shipped today silently
-orphans those records rather than moving them: they stay readable and valid, and
-they are absent from every view of the project they belong to. Rename returns
-with that retag job.
+- `RegisterProject` takes `kind` PRIVATE (two or more segments, not under
+  `local/`) or LOCAL (exactly `local/<segment>`); ORG is `FAILED_PRECONDITION`.
+  A name under a seeded root, or equal to an org name or org alias, is
+  `FAILED_PRECONDITION` starting `PROJECT_NAMESPACE_RESERVED:`. A repeat by the
+  owner answers the stored row with `existed = true`, archived or not.
+- `RenameProject` keeps the id, bumps `version` (D8), keeps the class, and keeps
+  the old name as an alias of the same owner. An org row or an archived row is
+  `FAILED_PRECONDITION`.
+- `ArchiveProject` and `UnarchiveProject` flip `status` and bump `version`;
+  a row already in the target status is answered unchanged. An org row is
+  `FAILED_PRECONDITION`: the seeder is the only archiver of org rows (ADR-0934).
+- Another user's row is not in the caller's set: `NOT_FOUND`.
 
-**A status-only archive does not have that problem.** Neither resolver consults
-status, so a record stamped with an archived path still resolves to it.
-`SyncProjects` archives that way. There is no per-row `ArchiveProject`, because
-ADR-0705 builds no per-row verb for organisation projects.
-
-**Refused, never omitted.** A method a service silently lacks answers
-`UNIMPLEMENTED` from tonic's own fallback with no reason in it, and a caller
-cannot tell that from a version skew or a bad route. These refuse with the reason
-written out, which is the estate's existing shape. The refusal is the first thing
-either handler does, before any transaction, so a refused verb never spends the
-idempotency key it was handed.
+`SyncProjects` refuses `FAILED_PRECONDITION`, writing nothing, when a declared
+root would sit over an owned non-`local/` name, or a declared name equals an
+owned alias; the refusal names the root or name and a count, never an owner.
 
 ## `source_repo` names the repository, and the caller supplies it
 
@@ -282,8 +276,6 @@ have is noise.
 
 ## What is not built yet
 
-**`RenameProject`**, above, and the retag job it waits on.
-
 **A depth cap.** D53 says the depth of a project path is capped and that the
 limit is CONFIGURATION (D43). ADR-0569 leaves a configuration knob no
 compiled-in default to fall back on, so a constant invented here would be the
@@ -302,14 +294,13 @@ refused as a project of its own: `RegisterProject("local")` answers
 `INVALID_ARGUMENT` naming the value, and `ResolveProject` drops the segment from
 the ancestor walk. `local/<anything>` stays registrable — that is the class the
 reservation exists to carry, and the check is equality on the segment rather than
-a prefix match, so `locals` is an ordinary organisation (which `RegisterProject`
-refuses as one, `FAILED_PRECONDITION`, because org rows are the seeder's).
+a prefix match, so `locals/x` is an ordinary name.
 
 That equality folds ASCII case, and the STORE is what decides it. `project.path`
 and `project_alias.alias_path` collate `utf8mb4_general_ci`, which is case- and
 accent-insensitive, and migration 4 DECLARES it: migrations 1 and 2 named no
 `COLLATE`, so until then the columns took whatever `@@collation_server` was and
-this guard rested on a setting no deployment states. `uq_project_path` therefore
+this guard rested on a setting no deployment states. The unique index therefore
 holds one slot for every ASCII-case spelling, so a byte-exact refusal would let
 `LOCAL` pass the guard and occupy the reserved slot for ever. ASCII case is the
 whole of what the collation folds here, and that is a property of the GRAMMAR
@@ -327,8 +318,8 @@ code guard does not delete rows; the filter closes the walk against the store as
 it is, which is why no migration is required to make this safe.
 
 The refusal ships ahead of the first caller rather than behind it because the
-door only opens one way: a registration here is immutable, `RenameProject` is
-held back, and a `local` once claimed could never be renamed away.
+door only opens one way: `local` could only be claimed as an org row, which
+nobody but the seeder renames.
 
 ## Every path comparison in Rust folds ASCII case, not only the reserved one
 
