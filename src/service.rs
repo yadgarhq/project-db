@@ -76,7 +76,7 @@ use yadgar_telemetry::pb::yadgar::telemetry::v1::Kind;
 
 use crate::pb::yadgar::project::v1::project_db_service_server::ProjectDbService;
 use crate::pb::yadgar::project::v1::*;
-use crate::sql::{request_id_of, tel_scope};
+use crate::sql::{request_id_of, retrying, tel_scope};
 
 /// This service's name, on every telemetry record and on the rotation watcher's
 /// gauges. ONE spelling, because a dashboard selects on it.
@@ -93,11 +93,17 @@ pub const REGISTER_CALLER: &str = "project-caller";
 
 pub struct ProjectDb {
     pub(crate) pool: MySqlPool,
+    #[cfg(feature = "test-support")]
+    injected: std::sync::Mutex<std::collections::VecDeque<u16>>,
 }
 
 impl ProjectDb {
     pub fn new(pool: MySqlPool) -> Self {
-        Self { pool }
+        Self {
+            pool,
+            #[cfg(feature = "test-support")]
+            injected: std::sync::Mutex::default(),
+        }
     }
 }
 
@@ -257,7 +263,10 @@ impl ProjectDbService for ProjectDb {
         );
 
         call.run(
-            async move { self.resolve(req, deadline).await },
+            {
+                let req = &req;
+                retrying(move || self.resolve(req.clone(), deadline))
+            },
             |r| envelope(r, 1),
             status_name,
         )
@@ -281,7 +290,10 @@ impl ProjectDbService for ProjectDb {
         );
 
         call.run(
-            async move { self.get(req, deadline).await },
+            {
+                let req = &req;
+                retrying(move || self.get(req.clone(), deadline))
+            },
             |r| envelope(r, 1),
             status_name,
         )
@@ -305,7 +317,10 @@ impl ProjectDbService for ProjectDb {
         );
 
         call.run(
-            async move { self.list(req, deadline).await },
+            {
+                let req = &req;
+                retrying(move || self.list(req.clone(), deadline))
+            },
             |r| envelope(r, r.projects.len() as u32),
             status_name,
         )
@@ -334,7 +349,10 @@ impl ProjectDbService for ProjectDb {
         let rows = req.paths.len() as u32;
 
         call.run(
-            async move { self.touch(req, deadline).await },
+            {
+                let req = &req;
+                retrying(move || self.touch(req.clone(), deadline))
+            },
             |r| envelope(r, rows),
             status_name,
         )
@@ -448,6 +466,10 @@ impl ProjectDbService for ProjectDb {
         .map(Response::new)
     }
 }
+
+/// ADR-1616's test hook: an engine error injected into the next write
+/// transaction (`test-support` only; a no-op otherwise).
+mod inject;
 
 #[cfg(test)]
 mod tests;

@@ -112,6 +112,7 @@ fn an_unset_engine_operator_reserve_is_refused_naming_the_variable_and_the_chart
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_CLAIM_DAYS", "30"),
     ]);
     assert!(
         stderr.contains("DB_ENGINE_OPERATOR_RESERVE is NOT SET"),
@@ -148,6 +149,7 @@ fn a_malformed_acquire_timeout_is_refused_naming_itself_the_value_and_the_chart_
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_CLAIM_DAYS", "30"),
     ]);
     assert!(
         stderr.contains("DB_ACQUIRE_TIMEOUT_SECONDS is \"not-a-number\""),
@@ -183,6 +185,7 @@ fn an_absent_server_limit_is_refused_naming_the_variable_and_the_chart_key() {
         ("DB_MAX_LIFETIME_SECONDS", "1800"),
         ("DB_SSL_MODE", "verify-identity"),
         ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_CLAIM_DAYS", "30"),
         ("LISTEN_TLS_ENABLED", "0"),
         ("LISTEN_TLS_CLIENT_AUTH", "off"),
         // Read by the library from v0.4.0 on (yadgarhq/lifecycle#78); older pins
@@ -228,5 +231,36 @@ fn an_absent_server_limit_is_refused_naming_the_variable_and_the_chart_key() {
             stderr.contains(chart_key),
             "the refusal must name the chart key {chart_key}: {stderr}"
         );
+    }
+}
+
+/// `retention.claimDays` (stage B2, ADR-1841): unset, not a number, below 2
+/// or above 3650 refuses the boot naming the variable and the chart key.
+/// Read right after the migration lock's wait, so the pool's and the lock's
+/// knobs are all this needs beside it.
+#[test]
+fn a_bad_claim_window_names_the_variable_and_the_chart_key() {
+    for bad in [None, Some("x"), Some("1"), Some("3651")] {
+        let mut vars = vec![
+            ("DB_HOST", "engine.example.invalid"),
+            ("DB_PORT", "13306"),
+            ("DB_NAME", "project_fixture"),
+            ("DB_USER", "project_fixture_user"),
+            ("DB_MAX_CONNECTIONS", "4"),
+            ("REPLICAS", "3"),
+            ("DB_ENGINE_MAX_CONNECTIONS", "200"),
+            ("DB_ENGINE_OPERATOR_RESERVE", "5"),
+            ("DB_ACQUIRE_TIMEOUT_SECONDS", "11"),
+            ("DB_IDLE_TIMEOUT_SECONDS", "600"),
+            ("DB_MAX_LIFETIME_SECONDS", "1800"),
+            ("DB_SSL_MODE", "verify-identity"),
+            ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ];
+        if let Some(value) = bad {
+            vars.push(("RETENTION_CLAIM_DAYS", value));
+        }
+        let stderr = refusal(&vars);
+        assert!(stderr.contains("RETENTION_CLAIM_DAYS"), "{bad:?}: {stderr}");
+        assert!(stderr.contains("retention.claimDays"), "{bad:?}: {stderr}");
     }
 }

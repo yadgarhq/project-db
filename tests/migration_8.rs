@@ -126,7 +126,17 @@ async fn a_write_claim_keyed_by_a_name_is_keyed_by_the_id_after_migration_8() {
         .await
         .expect("claim");
     }
-    let set = schema::migrations().expect("set");
+    // Through 8 only: the re-run below forgets 8, and a store that has applied
+    // a later migration (B2's 9) refuses to apply an earlier one again.
+    let set = yadgar_store::migrate::MigrationSet::new(
+        schema::migrations()
+            .expect("set")
+            .pending_after(0)
+            .filter(|m| m.version <= 8)
+            .cloned()
+            .collect(),
+    )
+    .expect("set through 8");
     World::apply(&pool, &set).await.expect("migration 8");
 
     let rows: Vec<(String, String)> =

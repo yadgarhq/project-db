@@ -17,7 +17,7 @@ use yadgar_store::credentials::{CredentialSource, Secret};
 use yadgar_store::{migrate, probe};
 
 use yadgar_project_db::pb::yadgar::project::v1::project_db_service_server::ProjectDbServiceServer;
-use yadgar_project_db::{boot, rotate, schema, service::ProjectDb};
+use yadgar_project_db::{boot, rotate, schema, service::ProjectDb, sweep};
 
 /// What this module needs of its engine (D69). Addressed, not ranked — so no
 /// vector search and no full-text (D10). A registry is looked up by path and by
@@ -113,6 +113,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // ADR-0837). `store` has no default for it any more.
     let migration_lock =
         boot::migration_lock(|key| std::env::var(key).ok()).map_err(|e| e.to_string())?;
+    // The D9 claim replay window (stage B2, ADR-1841): no default, 2..=3650.
+    let claim_days =
+        boot::claim_retention_days(|key| std::env::var(key).ok()).map_err(|e| e.to_string())?;
 
     // THE LISTENER'S transport, read and CHECKED before anything else — the PEM
     // decoded, the certificate matched against its key. A deployment that asked
@@ -195,7 +198,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing::info!(applied, "schema at migration {applied}");
 
     // 3. SERVE. Only now.
-    serve(server, pool, tls, tls_inputs, schedule).await
+    serve(server, pool, tls, tls_inputs, schedule, claim_days).await
 }
 
 /// The third phase, lifted out of `main` whole.
@@ -216,6 +219,7 @@ async fn serve(
     tls: Option<boot::ServerTls>,
     tls_inputs: rotate::Inputs,
     schedule: rotate::Schedule,
+    claim_days: u32,
 ) -> Result<(), Box<dyn std::error::Error>> {
     // The BINARY installs the exporter, never the library — a library that
     // installs one picks the backend for every service linking it. A failure here
@@ -236,6 +240,14 @@ async fn serve(
     // that makes a failure LOUD — if the watcher below dies, this gauge still
     // shows the loaded leaf ageing out.
     tls_inputs.export_not_after();
+
+    // THE D9 CLAIM SWEEP (stage B2, ADR-1841), after the migrations and the
+    // exporter, so its counters reach the recorder. The loop, its first pass
+    // now, and its stop on SIGTERM are the `yadgar-sweep` crate's; a failed
+    // pass is counted and logged and never ends this process. Every replica
+    // runs it (ADR-1722 BGQ10).
+    let sweep_signals = boot::shutdown().map_err(|e| e.to_string())?;
+    sweep::start(pool.clone(), claim_days, sweep_signals)?;
 
     // NAMED ON FAILURE, same reason and same function as `METRICS_LISTEN` above.
     let addr: SocketAddr = boot::parse_listen_addr("LISTEN", &env_required("LISTEN")?)?;
@@ -258,6 +270,7 @@ async fn serve(
         rotation_poll_secs = schedule.poll().as_secs(),
         rotation_splay_max_secs = schedule.splay_max().as_secs(),
         drain_budget_secs = DRAIN_BUDGET.as_secs(),
+        retention.claimDays = claim_days,
         "project-db listening"
     );
 

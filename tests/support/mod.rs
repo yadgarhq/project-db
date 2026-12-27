@@ -223,6 +223,9 @@ impl World {
             request_id: "r-1".into(),
             owner_reads_own_record: None,
             project_ids: Vec::new(),
+            // ADR-1818's class: the gateway alone sets it, and project-db reads
+            // nothing from it. UNSPECIFIED, as every Scope off the gateway path.
+            project_class: 0,
         })
     }
 
@@ -959,6 +962,9 @@ impl World {
                 request_id: "r-sync".into(),
                 owner_reads_own_record: None,
                 project_ids: Vec::new(),
+                // ADR-1818's class: the gateway alone sets it, and project-db reads
+                // nothing from it. UNSPECIFIED, as every Scope off the gateway path.
+                project_class: 0,
             }),
             roots: roots.to_vec(),
             projects: projects.to_vec(),
@@ -1238,6 +1244,8 @@ pub fn boot_cleartext_env(db_name: &str, password_file: &Path) -> Vec<(String, S
             "DB_MIGRATION_LOCK_TIMEOUT_SECONDS".to_string(),
             "30".to_string(),
         ),
+        // Stage B2 (ADR-1841): the D9 claim replay window, no default.
+        ("RETENTION_CLAIM_DAYS".to_string(), "30".to_string()),
         ("LISTEN".to_string(), "127.0.0.1:0".to_string()),
         ("METRICS_LISTEN".to_string(), "127.0.0.1:0".to_string()),
         ("LISTEN_TLS_ENABLED".to_string(), "0".to_string()),
@@ -1561,4 +1569,128 @@ pub async fn the_call_record<F: std::future::Future>(run: F) -> String {
 /// Whether a `CallRecord` line carries exactly `id` as its `request_id`.
 pub fn carries(record: &str, id: &str) -> bool {
     record.contains(&format!(r#""request_id":"{id}""#))
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+// THE CLAIM SWEEP's fixtures (stage B2, ADR-1841), in the shape of task-db
+// B1's (task-db#217).
+
+pub mod proxy;
+
+/// The private path every keyed claim fixture registers under, as [`U1`].
+pub const CLAIM_PATH: &str = "local/okapi-claims";
+
+/// `n` D9 claims in `project_write`, keyed `<prefix><i>` for project
+/// [`CLAIM_PATH`] and user [`U1`], created `days` days before the engine's
+/// `NOW()`. One statement through the sequence engine, so 150,000 rows is
+/// cheap.
+pub async fn seed_claims(pool: &MySqlPool, prefix: &str, n: u64, days: u32) {
+    // AUDIT: `n` is a number in the calling test, never input.
+    let sql = format!(
+        "INSERT INTO project_write \
+           (project_id, user_id, idem_key, rpc, response, request_fingerprint, created_at) \
+         SELECT ?, ?, CONCAT(?, seq), 'RegisterProject', '', REPEAT(X'00', 32), \
+                NOW() - INTERVAL ? DAY \
+         FROM seq_1_to_{n}"
+    );
+    sqlx::query(sqlx::AssertSqlSafe(sql))
+        .bind(CLAIM_PATH)
+        .bind(U1)
+        .bind(prefix)
+        .bind(days)
+        .execute(pool)
+        .await
+        .expect("seed claims");
+}
+
+/// How many `project_write` rows exist.
+pub async fn count_claims(pool: &MySqlPool) -> i64 {
+    sqlx::query_scalar("SELECT COUNT(*) FROM project_write")
+        .fetch_one(pool)
+        .await
+        .expect("count claims")
+}
+
+/// Move the claim of `key` to `days` days before the engine's `NOW()`.
+pub async fn age_claim(pool: &MySqlPool, key: &str, days: u32) {
+    let done = sqlx::query(
+        "UPDATE project_write SET created_at = NOW() - INTERVAL ? DAY WHERE idem_key = ?",
+    )
+    .bind(days)
+    .bind(key)
+    .execute(pool)
+    .await
+    .expect("age claim");
+    assert_eq!(done.rows_affected(), 1, "one claim for key {key}");
+}
+
+/// The age of the claim of `key` in whole days, by the engine's clock; `None`
+/// when no claim for `key` exists.
+pub async fn claim_age_days(pool: &MySqlPool, key: &str) -> Option<i64> {
+    sqlx::query_scalar(
+        "SELECT TIMESTAMPDIFF(DAY, created_at, NOW()) FROM project_write WHERE idem_key = ?",
+    )
+    .bind(key)
+    .fetch_optional(pool)
+    .await
+    .expect("claim age")
+}
+
+impl World {
+    /// The same database, served through a pool of `max_connections` whose
+    /// every connection waits `secs` for a row lock: the race suites'
+    /// `innodb_lock_wait_timeout` (plan B1/B2).
+    pub async fn lock_wait(name: &str, max_connections: u32, secs: u32) -> Self {
+        let fresh = Self::fresh(name).await;
+        fresh.pool.close().await;
+        let set = format!("SET SESSION innodb_lock_wait_timeout = {secs}");
+        let pool = sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(max_connections)
+            .after_connect(move |conn, _| {
+                let set = set.clone();
+                Box::pin(async move {
+                    // AUDIT: `secs` is a number in the calling test.
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(set))
+                        .execute(conn)
+                        .await?;
+                    Ok(())
+                })
+            })
+            .connect(&database_url(name))
+            .await
+            .expect("lock-wait pool");
+        Self {
+            db: ProjectDb::new(pool.clone()),
+            pool,
+        }
+    }
+
+    /// `RegisterProject` of `path` as [`U1`] under the D9 key `key`.
+    pub async fn register_keyed(
+        &self,
+        path: &str,
+        display_name: &str,
+        key: &str,
+    ) -> Result<RegisterProjectResponse, Status> {
+        self.register_as(path, display_name, U1, Some(key)).await
+    }
+
+    /// A pool onto this test's database through `port` on loopback, for a
+    /// suite that puts a proxy between the sweep and the engine.
+    pub async fn pool_via(&self, name: &str, port: u16) -> MySqlPool {
+        let (user, password, _, _) = parse_dsn(&dsn());
+        sqlx::mysql::MySqlPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(std::time::Duration::from_secs(2))
+            .connect_lazy(&format!(
+                "mysql://{user}:{password}@127.0.0.1:{port}/{name}"
+            ))
+            .expect("lazy pool")
+    }
+}
+
+/// The test engine's host and port, for [`proxy::Proxy`].
+pub fn engine_addr() -> (String, u16) {
+    let (_, _, host, port) = parse_dsn(&dsn());
+    (host, port)
 }

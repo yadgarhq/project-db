@@ -7,10 +7,12 @@
 //! The digests are of each migration's SQL as `origin/main` carried it at
 //! cbb262c, before stage 4. They are literals, never derived at run time.
 
+mod support;
+
 use sha2::{Digest, Sha256};
 use yadgar_project_db::schema;
 
-const FROZEN: [(u64, &str, &str); 7] = [
+const FROZEN: [(u64, &str, &str); 9] = [
     (
         1,
         "create_project",
@@ -47,6 +49,20 @@ const FROZEN: [(u64, &str, &str); 7] = [
         "project_grant",
         "c4018e14fcba2bbee942ed851cd2bf0f5a34dc3cdc4cdfa6f4a721049678dac3",
     ),
+    // Stage B2 (yaadgaar #917): migration 8 as origin/main carried it at
+    // 2e26c3a (v0.11.6), frozen before migration 9 is added.
+    (
+        8,
+        "project_owned_names",
+        "4eadda5c920c6a5f1d9a9466fdfc0743a18fc3dab257c5dae3885ea89afdc2ab",
+    ),
+    // Stage B2: the claim sweep's index (ADR-1841). argocd E4 class B
+    // (non-unique `CREATE INDEX`).
+    (
+        9,
+        "project_write_created_index",
+        "3ca2f5aa6092fad5b9c8fc46d8293b3116d908a6af8d98a8020acdacd5738e1e",
+    ),
 ];
 
 fn hex(sql: &str) -> String {
@@ -75,10 +91,37 @@ fn red_08_every_earlier_migration_is_unchanged() {
 }
 
 #[test]
-fn migration_8_is_owned_names_and_is_the_last() {
+fn migration_9_is_the_claim_index_and_is_the_last() {
     let set = schema::migrations().expect("set");
-    assert_eq!(set.versions(), vec![1, 2, 3, 4, 5, 6, 7, 8]);
-    let all: Vec<_> = set.pending_after(7).collect();
+    assert_eq!(set.versions(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    let all: Vec<_> = set.pending_after(8).collect();
     assert_eq!(all.len(), 1);
-    assert_eq!(all[0].name, "project_owned_names");
+    assert_eq!(all[0].name, "project_write_created_index");
+    assert_eq!(
+        all[0].sql,
+        "CREATE INDEX IF NOT EXISTS ix_project_write_created ON project_write (created_at)"
+    );
+}
+
+/// Given a fresh database, migration 9 leaves `ix_project_write_created` on
+/// `project_write.created_at` (plan B2, criterion 1).
+#[tokio::test]
+async fn a_fresh_store_has_the_claim_index() {
+    let w = support::World::fresh("project_db_b2_m9_fresh").await;
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT CAST(INDEX_NAME AS CHAR), CAST(COLUMN_NAME AS CHAR) \
+         FROM information_schema.STATISTICS \
+         WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'project_write' \
+           AND INDEX_NAME = 'ix_project_write_created'",
+    )
+    .fetch_all(&w.pool)
+    .await
+    .expect("statistics");
+    assert_eq!(
+        rows,
+        vec![(
+            "ix_project_write_created".to_string(),
+            "created_at".to_string()
+        )]
+    );
 }
