@@ -34,17 +34,17 @@ async fn two_deadlocks_then_a_commit_answers_ok() {
     assert_eq!(w.project_count().await, 1);
 }
 
-/// 1213 on all three attempts: `UNAVAILABLE`, and nothing written. A fourth
-/// injected error stays unused: three attempts in all.
+/// 1213 on all four attempts (1 try + 3 retries): `UNAVAILABLE`, and nothing
+/// written. A fifth injected error stays unused: four attempts in all.
 #[tokio::test]
-async fn three_deadlocks_answer_unavailable() {
-    let w = world("pdb_dl_three", &[1213, 1213, 1213, 1213]).await;
+async fn four_deadlocks_answer_unavailable() {
+    let w = world("pdb_dl_four", &[1213, 1213, 1213, 1213, 1213]).await;
     let status = w
         .register_as(CLAIM_PATH, "Never", U1, Some("k-three"))
         .await
-        .expect_err("3 deadlocks");
+        .expect_err("4 deadlocks");
     assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
-    assert_eq!(w.db.injected_left(), 1, "exactly 3 attempts");
+    assert_eq!(w.db.injected_left(), 1, "exactly 4 attempts");
     assert_eq!(w.project_count().await, 0);
     assert_eq!(support::count_claims(&w.pool).await, 0);
 }
@@ -74,14 +74,14 @@ async fn rename_retries_a_deadlock_too() {
         .await
         .expect("register");
     let w = World {
-        db: ProjectDb::with_injected(plain.pool.clone(), [1213, 1213, 1213, 1213, 1213]),
+        db: ProjectDb::with_injected(plain.pool.clone(), [1213, 1213, 1213, 1213, 1213, 1213]),
         pool: plain.pool.clone(),
     };
     let renamed = w
         .rename_as(CLAIM_PATH, "local/okapi-renamed", 1, U1, None)
         .await;
     assert_eq!(
-        renamed.expect_err("3 deadlocks").code(),
+        renamed.expect_err("4 deadlocks").code(),
         tonic::Code::Unavailable
     );
     w.rename_as(CLAIM_PATH, "local/okapi-renamed", 1, U1, None)
