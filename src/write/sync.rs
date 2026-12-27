@@ -91,6 +91,16 @@ impl ProjectDb {
         req: SyncProjectsRequest,
         deadline: Deadline,
     ) -> Result<SyncProjectsResponse, Status> {
+        // ADR-1616: a 1213 runs the whole transaction again, 3 attempts in all.
+        crate::sql::retrying(|| self.sync_once(caller, req.clone(), deadline)).await
+    }
+
+    async fn sync_once(
+        &self,
+        caller: Option<&str>,
+        req: SyncProjectsRequest,
+        deadline: Deadline,
+    ) -> Result<SyncProjectsResponse, Status> {
         let actor = admitted(caller, req.scope.as_ref())?;
         let declared = validate(&req)?;
 

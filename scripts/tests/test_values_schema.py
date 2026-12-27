@@ -75,16 +75,12 @@ EXTRAS = frozenset(
         "networkPolicy.scrapeFrom.namespace",
         "tls.clientCaSecret",
         "tls.clientCaSecretKey",
-        # ADR-1851 step 1 (background B2, #917): declared so the parent chart
-        # can set it, read by NO template yet. A later release renders it and
-        # moves it to REQUIRED_NO_DEFAULT.
-        "retention.claimDays",
     }
 )
 
 # Blocks the schema declares that `values.yaml` does not. `retention` holds
-# only `retention.claimDays` (EXTRAS above), which has no default (ADR-0705
-# R-b), so `values.yaml` carries no `retention:` key at all.
+# only `retention.claimDays` (REQUIRED_NO_DEFAULT below), which has no default
+# (ADR-0705 R-b), so `values.yaml` carries no `retention:` key at all.
 EXTRA_BLOCKS = frozenset({"retention"})
 
 # Leaves that carry real type information rather than the untyped `{}` every
@@ -112,8 +108,6 @@ RETAINED_TYPED_LEAVES = frozenset(
         "server.limits.keepaliveTimeoutSeconds",
         "server.limits.maxHeaderListBytes",
         "server.limits.maxConnectionAgeSeconds",
-        # ADR-1851 step 1: declared and bounded, not yet required.
-        "retention.claimDays",
     }
 )
 
@@ -137,7 +131,10 @@ RETAINED_TYPED_LEAVES = frozenset(
 # type and its three values are the K-1 guard's job in
 # `templates/render-checks.yaml` (ADR-0847, coordinator ruling R1), because an
 # `enum` here pre-empts that guard's named sentence for a bare `off`.
-REQUIRED_NO_DEFAULT = frozenset({"tls.enabled", "tls.clientAuth"})
+# `retention.claimDays` (stage B2, ADR-1841, ADR-1851 step 3) joins them: the
+# D9 claim replay window is R-b in the ADR-0705 list, typed and in
+# `retention.required`, with no default; `chart/ci/values.yaml` states 30.
+REQUIRED_NO_DEFAULT = frozenset({"tls.enabled", "tls.clientAuth", "retention.claimDays"})
 REQUIRED_UNTYPED = frozenset({"tls.clientAuth"})
 
 
@@ -662,7 +659,7 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "database.idleTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 31536000},
     "database.maxLifetimeSeconds": {"type": "integer", "minimum": 1, "maximum": 31536000},
     "tls.enabled": {"type": "boolean"},
-    # ADR-1851 step 1: declared and bounded, not yet required.
+    # Stage B2 (ADR-1841): bounded and required, no default.
     "retention.claimDays": {"type": "integer", "minimum": 2, "maximum": 3650},
     "server.limits.maxConcurrentStreams": {"type": "integer", "minimum": 1, "maximum": 10000},
     "server.limits.keepaliveIntervalSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
@@ -689,6 +686,7 @@ BLOCKS_ON_PURPOSE: dict[str, dict[str, Any]] = {
             "clientAuth",
         ],
     },
+    "retention": {"required": ["claimDays"]},
     "server": {"type": "object", "required": ["limits"]},
     "server.limits": {
         "type": "object",

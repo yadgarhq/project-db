@@ -77,6 +77,16 @@ impl ProjectDb {
         req: RegisterProjectRequest,
         deadline: Deadline,
     ) -> Result<RegisterProjectResponse, Status> {
+        // ADR-1616: a 1213 runs the whole transaction again, 3 attempts in all.
+        crate::sql::retrying(|| self.register_once(caller, req.clone(), deadline)).await
+    }
+
+    async fn register_once(
+        &self,
+        caller: Option<&str>,
+        req: RegisterProjectRequest,
+        deadline: Deadline,
+    ) -> Result<RegisterProjectResponse, Status> {
         // THE CALLER CHECK COMES BEFORE THE STORE (ADR-1007): before the path
         // is validated and before the pool is touched.
         owned::admit("RegisterProject", caller)?;
@@ -122,6 +132,7 @@ impl ProjectDb {
         // after this transaction's first read (ADR-1758; see
         // `Pooled::begin_read_committed`). The claim stays the first statement.
         let mut tx = conn.begin_read_committed().await?;
+        self.injected(&mut tx).await?;
         if let Claimed::Replay(original) = idem::claim(
             &mut tx,
             scope,

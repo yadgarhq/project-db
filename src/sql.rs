@@ -125,32 +125,109 @@ pub const ESCAPE: &str = r"ESCAPE '\\'";
 /// An engine error is never returned to the caller verbatim: it carries table
 /// names, column names and sometimes values. Logged here, generic on the wire.
 ///
-/// EXCEPT for the two classes a caller can act on. A deadlock or a lock wait
-/// timeout means "someone else held the row; try again", and flattening it into
-/// `INTERNAL` tells a caller that a retryable wait is a permanent failure. A pool
-/// that had nothing to hand out is the same argument one layer out, and is
-/// `UNAVAILABLE` rather than `ABORTED` because nothing was serialised against
-/// anything — the request never reached the engine.
+/// EXCEPT for the classes a caller can act on (ADR-1616, aligned by stage B2):
+///
+/// - **1213, a deadlock**, answers [`DEADLOCK`] as `ABORTED`, which is an
+///   INTERNAL marker and never reaches the wire: [`retrying`] runs the whole
+///   transaction again, at most [`DEADLOCK_ATTEMPTS`] times in all, and then
+///   answers `UNAVAILABLE`. `ABORTED` used to be the answer itself, and no
+///   client retries `ABORTED` (ADR-1616 alternative (b), rejected).
+/// - **1205, a lock wait timeout**, answers `UNAVAILABLE` at once, with no
+///   retry: a long-held row lock surfaces at once.
+///
+/// **AND A POOL THAT HAD NOTHING TO HAND OUT.** `sqlx::Error::PoolTimedOut` is
+/// its own variant rather than an `Error::Database`, and every connection
+/// being busy is the most transient condition this service has. It is
+/// `UNAVAILABLE`, which is what a caller's backoff is written for.
 pub fn internal(e: sqlx::Error) -> Status {
     if matches!(e, sqlx::Error::PoolTimedOut) {
         tracing::warn!(error = %e, "project-db pool exhausted; the caller may retry");
         return Status::unavailable("no connection was free in time — retry");
     }
     if let sqlx::Error::Database(db) = &e {
-        // 1213 is ER_LOCK_DEADLOCK and 1205 ER_LOCK_WAIT_TIMEOUT. SQLSTATE
-        // 40001 covers the first; the second reports HY000 and is only
-        // identifiable by its number.
-        let deadlock = db.code().as_deref() == Some("40001")
-            || db
-                .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-                .is_some_and(|e| matches!(e.number(), 1205 | 1213));
-        if deadlock {
-            tracing::warn!(error = %e, "project-db lock contention; the caller may retry");
-            return Status::aborted("the write could not be serialised — retry");
+        if let Some(status) = contended(&e, db.as_ref()) {
+            return status;
         }
     }
     tracing::error!(error = %e, "project-db engine error");
     Status::internal("storage error")
+}
+
+/// What lock contention answers, logged; `None` for every other engine error.
+/// A helper of its own to keep [`internal`] under the cognitive-complexity
+/// ceiling.
+fn contended(e: &sqlx::Error, db: &dyn sqlx::error::DatabaseError) -> Option<Status> {
+    match contention(db)? {
+        Contention::Deadlock => {
+            tracing::warn!(error = %e, "project-db deadlock; the transaction runs again");
+            Some(Status::aborted(DEADLOCK))
+        }
+        Contention::LockWait => {
+            tracing::warn!(error = %e, "project-db lock wait timeout; the caller may retry");
+            Some(Status::unavailable(
+                "a row this write needs was held too long — retry",
+            ))
+        }
+    }
+}
+
+/// The message of the internal deadlock marker. [`retrying`] matches it, and
+/// nothing outside this module sees it.
+pub const DEADLOCK: &str = "the transaction deadlocked — retried inside project-db";
+
+/// A whole RPC transaction is tried at most this many times IN ALL on 1213
+/// (ADR-1616: "retries the whole transaction up to 3 times").
+pub const DEADLOCK_ATTEMPTS: u32 = 3; // ADR-0569-EXCEPTION(ADR-1616): the estate's ruled retry budget, not a tunable.
+
+/// Run `attempt` again while it answers the deadlock marker, at most
+/// [`DEADLOCK_ATTEMPTS`] times in all, then answer `UNAVAILABLE`.
+///
+/// Each attempt acquires and begins afresh, inside the same caller deadline:
+/// `Pooled::acquire` bounds every wait by what remains of it, so a retry never
+/// outlives the caller (ADR-1019). An `UNAVAILABLE` retried by the caller is
+/// safe because a write carries its D9 key.
+pub async fn retrying<T, F, Fut>(mut attempt: F) -> Result<T, Status>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Result<T, Status>>,
+{
+    for _ in 1..DEADLOCK_ATTEMPTS {
+        match attempt().await {
+            Err(status) if deadlocked(&status) => continue,
+            answer => return answer,
+        }
+    }
+    match attempt().await {
+        Err(status) if deadlocked(&status) => Err(Status::unavailable(
+            "the write deadlocked on every attempt project-db made — retry",
+        )),
+        answer => answer,
+    }
+}
+
+fn deadlocked(status: &Status) -> bool {
+    status.code() == tonic::Code::Aborted && status.message() == DEADLOCK
+}
+
+enum Contention {
+    Deadlock,
+    LockWait,
+}
+
+/// Which lock contention an engine error is, if any.
+///
+/// 1213 is ER_LOCK_DEADLOCK (SQLSTATE 40001) and 1205 ER_LOCK_WAIT_TIMEOUT,
+/// which reports HY000 and is only identifiable by its number.
+fn contention(db: &dyn sqlx::error::DatabaseError) -> Option<Contention> {
+    let number = db
+        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
+        .map(|e| e.number());
+    match number {
+        Some(1205) => Some(Contention::LockWait),
+        Some(1213) => Some(Contention::Deadlock),
+        _ if db.code().as_deref() == Some("40001") => Some(Contention::Deadlock),
+        _ => None,
+    }
 }
 
 /// `?, ?, ?` for a list of `n` bound values.

@@ -47,6 +47,16 @@ impl ProjectDb {
         req: ArchiveProjectRequest,
         deadline: Deadline,
     ) -> Result<ArchiveProjectResponse, Status> {
+        // ADR-1616: a 1213 runs the whole transaction again, 3 attempts in all.
+        crate::sql::retrying(|| self.archive_once(caller, req.clone(), deadline)).await
+    }
+
+    async fn archive_once(
+        &self,
+        caller: Option<&str>,
+        req: ArchiveProjectRequest,
+        deadline: Deadline,
+    ) -> Result<ArchiveProjectResponse, Status> {
         let mut canonical = req.clone();
         canonical.scope = None;
         canonical.idempotency = None;
@@ -69,6 +79,16 @@ impl ProjectDb {
 
     /// The inverse of [`ProjectDb::archive_as`], with the same rules.
     pub async fn unarchive_as(
+        &self,
+        caller: Option<&str>,
+        req: UnarchiveProjectRequest,
+        deadline: Deadline,
+    ) -> Result<UnarchiveProjectResponse, Status> {
+        // ADR-1616: a 1213 runs the whole transaction again, 3 attempts in all.
+        crate::sql::retrying(|| self.unarchive_once(caller, req.clone(), deadline)).await
+    }
+
+    async fn unarchive_once(
         &self,
         caller: Option<&str>,
         req: UnarchiveProjectRequest,
@@ -110,6 +130,7 @@ impl ProjectDb {
 
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
         let mut tx = conn.begin_read_committed().await?;
+        self.injected(&mut tx).await?;
         let payload = flip.payload.clone();
         if let Claimed::Replay(original) =
             idem::claim(&mut tx, scope, flip.rpc, flip.idempotency, || payload).await?

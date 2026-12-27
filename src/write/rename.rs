@@ -26,6 +26,16 @@ impl ProjectDb {
         req: RenameProjectRequest,
         deadline: Deadline,
     ) -> Result<RenameProjectResponse, Status> {
+        // ADR-1616: a 1213 runs the whole transaction again, 3 attempts in all.
+        crate::sql::retrying(|| self.rename_once(caller, req.clone(), deadline)).await
+    }
+
+    async fn rename_once(
+        &self,
+        caller: Option<&str>,
+        req: RenameProjectRequest,
+        deadline: Deadline,
+    ) -> Result<RenameProjectResponse, Status> {
         owned::admit("RenameProject", caller)?;
         let scope = owned::owner(&req.scope)?;
         path::validate("from_path", &req.from_path)?;
@@ -34,6 +44,7 @@ impl ProjectDb {
 
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
         let mut tx = conn.begin_read_committed().await?;
+        self.injected(&mut tx).await?;
         let payload = || {
             let mut canonical = req.clone();
             canonical.scope = None;
