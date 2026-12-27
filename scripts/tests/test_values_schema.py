@@ -75,8 +75,17 @@ EXTRAS = frozenset(
         "networkPolicy.scrapeFrom.namespace",
         "tls.clientCaSecret",
         "tls.clientCaSecretKey",
+        # ADR-1851 step 1 (background B2, #917): declared so the parent chart
+        # can set it, read by NO template yet. A later release renders it and
+        # moves it to REQUIRED_NO_DEFAULT.
+        "retention.claimDays",
     }
 )
+
+# Blocks the schema declares that `values.yaml` does not. `retention` holds
+# only `retention.claimDays` (EXTRAS above), which has no default (ADR-0705
+# R-b), so `values.yaml` carries no `retention:` key at all.
+EXTRA_BLOCKS = frozenset({"retention"})
 
 # Leaves that carry real type information rather than the untyped `{}` every
 # other leaf gets. `database.migrationLockTimeoutSeconds` shipped before
@@ -103,6 +112,8 @@ RETAINED_TYPED_LEAVES = frozenset(
         "server.limits.keepaliveTimeoutSeconds",
         "server.limits.maxHeaderListBytes",
         "server.limits.maxConnectionAgeSeconds",
+        # ADR-1851 step 1: declared and bounded, not yet required.
+        "retention.claimDays",
     }
 )
 
@@ -205,7 +216,7 @@ def structural_failures(schema: dict, values: dict) -> list[str]:
             f"extra={sorted(schema_leaves - expected_leaves)}"
         )
 
-    expected_blocks = values_blocks | {""}
+    expected_blocks = values_blocks | {""} | EXTRA_BLOCKS
     if schema_blocks != expected_blocks:
         failures.append(
             "declared blocks disagree with values.yaml: "
@@ -651,6 +662,8 @@ TYPED_ON_PURPOSE: dict[str, dict[str, Any]] = {
     "database.idleTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 31536000},
     "database.maxLifetimeSeconds": {"type": "integer", "minimum": 1, "maximum": 31536000},
     "tls.enabled": {"type": "boolean"},
+    # ADR-1851 step 1: declared and bounded, not yet required.
+    "retention.claimDays": {"type": "integer", "minimum": 2, "maximum": 3650},
     "server.limits.maxConcurrentStreams": {"type": "integer", "minimum": 1, "maximum": 10000},
     "server.limits.keepaliveIntervalSeconds": {"type": "integer", "minimum": 1, "maximum": 3600},
     "server.limits.keepaliveTimeoutSeconds": {"type": "integer", "minimum": 1, "maximum": 600},
