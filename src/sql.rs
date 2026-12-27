@@ -2,6 +2,7 @@
 //! not — and how an engine error becomes a status.
 
 use tonic::Status;
+use yadgar_store::sqlstate::DEADLOCK_RETRIES;
 
 use crate::pb::yadgar::common::v1::Scope;
 
@@ -129,9 +130,9 @@ pub const ESCAPE: &str = r"ESCAPE '\\'";
 ///
 /// - **1213, a deadlock**, answers [`DEADLOCK`] as `ABORTED`, which is an
 ///   INTERNAL marker and never reaches the wire: [`retrying`] runs the whole
-///   transaction again, at most [`DEADLOCK_ATTEMPTS`] times in all, and then
-///   answers `UNAVAILABLE`. `ABORTED` used to be the answer itself, and no
-///   client retries `ABORTED` (ADR-1616 alternative (b), rejected).
+///   transaction again, up to [`DEADLOCK_RETRIES`] times (1 try + 3 retries =
+///   4 attempts in all), and then answers `UNAVAILABLE`. `ABORTED` used to be
+///   the answer itself, and no client retries `ABORTED` (ADR-1616 alternative (b), rejected).
 /// - **1205, a lock wait timeout**, answers `UNAVAILABLE` at once, with no
 ///   retry: a long-held row lock surfaces at once.
 ///
@@ -175,12 +176,9 @@ fn contended(e: &sqlx::Error, db: &dyn sqlx::error::DatabaseError) -> Option<Sta
 /// nothing outside this module sees it.
 pub const DEADLOCK: &str = "the transaction deadlocked — retried inside project-db";
 
-/// A whole RPC transaction is tried at most this many times IN ALL on 1213
-/// (ADR-1616: "retries the whole transaction up to 3 times").
-pub const DEADLOCK_ATTEMPTS: u32 = 3; // ADR-0569-EXCEPTION(ADR-1616): the estate's ruled retry budget, not a tunable.
-
-/// Run `attempt` again while it answers the deadlock marker, at most
-/// [`DEADLOCK_ATTEMPTS`] times in all, then answer `UNAVAILABLE`.
+/// Run `attempt` again while it answers the deadlock marker, up to
+/// [`DEADLOCK_RETRIES`] times (ADR-1616: 1 try + 3 retries = 4 attempts in
+/// all), then answer `UNAVAILABLE`.
 ///
 /// Each attempt acquires and begins afresh, inside the same caller deadline:
 /// `Pooled::acquire` bounds every wait by what remains of it, so a retry never
@@ -191,7 +189,7 @@ where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<T, Status>>,
 {
-    for _ in 1..DEADLOCK_ATTEMPTS {
+    for _ in 0..DEADLOCK_RETRIES {
         match attempt().await {
             Err(status) if deadlocked(&status) => continue,
             answer => return answer,
