@@ -106,6 +106,7 @@ impl ProjectDb {
 
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
         let mut tx = conn.begin().await?;
+        self.injected(&mut tx).await?;
         let guards = Guards {
             allow_mass_archive: req.allow_mass_archive,
             allow_mass_revoke: req.allow_mass_revoke,

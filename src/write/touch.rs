@@ -164,6 +164,7 @@ impl ProjectDb {
 
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
         let mut tx = conn.begin().await?;
+        self.injected(&mut tx).await?;
 
         // THE WRITE FIRST, so that no read view stands in front of it. See this
         // function's documentation for the measurement.
