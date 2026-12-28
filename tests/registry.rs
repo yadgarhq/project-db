@@ -423,9 +423,8 @@ async fn the_reserved_private_class_root_is_not_registrable() {
 }
 
 /// **THE COLLATION IS WHAT MAKES A BYTE-EXACT REFUSAL INSUFFICIENT.**
-/// `project.path` is declared with no `COLLATE` (`src/schema.rs`, migration 1),
-/// so it takes the server default — measured `utf8mb4_uca1400_ai_ci` on a live
-/// MariaDB 11.8, which is case-insensitive. `uq_project_path` therefore holds ONE
+/// `project.path` is pinned to `utf8mb4_general_ci` by migration 4
+/// (`src/schema.rs`) — measured on a live MariaDB 11.8, and case-insensitive. `uq_project_path` therefore holds ONE
 /// slot for every ASCII-case spelling of the segment: with a byte comparison in
 /// the guard, `RegisterProject("LOCAL")` answers OK, that row takes the reserved
 /// slot, and nothing can retire it — `src/write.rs` holds both `RenameProject`

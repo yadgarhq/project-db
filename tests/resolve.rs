@@ -25,8 +25,8 @@ async fn a_registered_path_resolves_to_itself_and_is_exact() {
 }
 
 /// **`exact` IS A STATEMENT ABOUT WHICH ROW WAS FOUND, AND THE STORE DECIDES
-/// WHICH ROW.** `project.path` is `utf8mb4` with no `COLLATE`, so it takes
-/// `utf8mb4_uca1400_ai_ci` and `uq_project_path` holds ONE slot for every
+/// WHICH ROW.** `project.path` is pinned to `utf8mb4_general_ci` by
+/// migration 4 (`src/schema.rs`), so `uq_project_path` holds ONE slot for every
 /// ASCII-case spelling of a path — `p.path IN (…)` therefore matches the row on
 /// the shouted spelling. A byte comparison of the row's path against the
 /// caller's then reports `exact: false` on a row the engine matched EXACTLY,
@@ -335,9 +335,8 @@ async fn the_bare_reserved_root_is_refused_as_a_candidate_rather_than_failing_in
 /// **THE READ-SIDE FILTER HAS TO FOLD CASE FOR THE SAME REASON THE REFUSAL
 /// DOES, and the write-side guard cannot reach this at all: the row is already
 /// there.** The ancestor walk is evaluated by the ENGINE, whose `p.path IN (…)`
-/// compares under `utf8mb4_uca1400_ai_ci` — measured on a live MariaDB 11.8, and
-/// the collation `project.path` takes because `src/schema.rs` declares no
-/// `COLLATE`. So a chain still carrying `LOCAL` matches a row spelled `local`.
+/// compares under `utf8mb4_general_ci` — measured on a live MariaDB 11.8, and
+/// the collation migration 4 (`src/schema.rs`) pins `project.path` to. So a chain still carrying `LOCAL` matches a row spelled `local`.
 /// With a byte-comparing filter nothing is dropped from
 /// `LOCAL/home/max/src/alpha`'s chain, the union's first arm finds the stranger's
 /// row, and every private path spelled with a capital resolves into it with
