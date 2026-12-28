@@ -27,7 +27,7 @@ pub const MIGRATION_LOCK_TIMEOUT_CHART_KEY: &str = "database.migrationLockTimeou
 ///
 /// # Errors
 ///
-/// - absent or empty: [`BootError::MissingKnob`], with [`env_required`]'s own
+/// - absent or empty: [`BootError::MissingKnob`], with `env_required`'s own
 ///   sentence and the chart key appended;
 /// - not a whole number of seconds that fits an `i32`, or below one second (the
 ///   refusal `LockOptions::new` makes, measured on MariaDB 11.8.9 — a negative
