@@ -26,7 +26,7 @@ impl ProjectDb {
         req: RenameProjectRequest,
         deadline: Deadline,
     ) -> Result<RenameProjectResponse, Status> {
-        // ADR-1616: a 1213 runs the whole transaction again, 3 attempts in all.
+        // ADR-1616: a 1213 runs the whole transaction again, up to 3 retries, 4 attempts in all.
         crate::sql::retrying(|| self.rename_once(caller, req.clone(), deadline)).await
     }
 
