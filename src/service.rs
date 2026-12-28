@@ -43,13 +43,13 @@
 //! `created_by` and `updated_by`, `RegisterProject` keys D9's idempotency
 //! ledger by `user_id` and `project_id`, and `TouchProjects` is held to the
 //! same rule although it reads no field today — see
-//! [`crate::sql::scope_of`].
+//! `crate::sql::scope_of`.
 //!
 //! **`request_id` ARRIVES AS A HEADER WHEN THERE IS NO `Scope` TO CARRY IT.**
 //! `project`'s `ListProjects` and `ResolveProject` carry no `Scope`, so
 //! `project` sends none and forwards D67's id as `x-yadgar-request-id`
 //! (ledger 1254). Every handler reads that header and
-//! [`crate::sql::tel_scope`] records it when no `Scope` carries an id.
+//! `crate::sql::tel_scope` records it when no `Scope` carries an id.
 //!
 //! # This module is in ADR-0522's PRE-ENFORCEMENT state, deliberately
 //!

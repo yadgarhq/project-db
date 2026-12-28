@@ -37,7 +37,7 @@ impl Pooled {
     ///
     /// `DEADLINE_EXCEEDED` when the caller's time runs out first, without
     /// touching the pool when none is left; `UNAVAILABLE` when the pool's own
-    /// ceiling does (see [`internal`]).
+    /// ceiling does (see `internal`).
     pub async fn acquire(pool: &MySqlPool, deadline: Deadline) -> Result<Self, Status> {
         let ceiling = pool.options().get_acquire_timeout();
         let bound = deadline.bound(ceiling);
@@ -84,7 +84,7 @@ impl Pooled {
     ///
     /// # Errors
     ///
-    /// What [`internal`] makes of a failed `BEGIN`.
+    /// What `internal` makes of a failed `BEGIN`.
     pub async fn begin(&mut self) -> Result<Transaction<'_, MySql>, Status> {
         let Self { conn, armed } = self;
         *armed = true;

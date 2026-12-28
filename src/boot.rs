@@ -384,7 +384,7 @@ pub enum BootError {
     /// be: a `?` on `.parse()` turned any unreadable number into a
     /// `ParseIntError` carrying neither the variable nor the chart key, so
     /// an operator reading a crash loop learned only that SOME number could
-    /// not be read. [`parse_knob`] builds this naming both, plus the value
+    /// not be read. `parse_knob` builds this naming both, plus the value
     /// that failed — the same discipline [`BootError::MigrationLockWait`]
     /// already holds for its own knob.
     #[error("{key} is {value:?}, which is not a whole number: {source}. Set the chart value {chart_key}.")]
