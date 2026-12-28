@@ -2746,7 +2746,7 @@ dependencies = [
 [[package]]
 name = "yadgar-store"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/store.git?tag=v0.9.0#b8bc9cf4660d8284e49b66457d7e6c55b3fc2930"
+source = "git+https://github.com/yadgarhq/store.git?tag=v0.9.1#e09bb65413fd47decf7a6327dfd03ae1fb434e51"
 dependencies = [
  "sha2",
  "sqlx",
@@ -2758,7 +2758,7 @@ dependencies = [
 [[package]]
 name = "yadgar-sweep"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/sweep.git?tag=v0.1.3#b4e6bc45b2b94f879909a1c945e0e8beeec2431c"
+source = "git+https://github.com/yadgarhq/sweep.git?tag=v0.1.4#1ed0683403cf5ed41e9e2f40b068924df1840e39"
 dependencies = [
  "metrics",
  "sqlx",
@@ -2771,7 +2771,7 @@ dependencies = [
 [[package]]
 name = "yadgar-telemetry"
 version = "0.1.0"
-source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.0#bcb98844340e076e14e3836e0e380f93ea427dd7"
+source = "git+https://github.com/yadgarhq/telemetry.git?tag=v0.3.2#3c6c2cc77cb3bd836b15f2ab5e9fbca84041e62f"
 dependencies = [
  "metrics",
  "metrics-exporter-prometheus",
