@@ -259,6 +259,7 @@ async fn serve(
     // poll of the future would otherwise take the process's default disposition
     // and kill it outright, mid-transaction.
     let signals = boot::shutdown().map_err(|e| e.to_string())?;
+    let incoming = boot::bind(addr)?; // bound BEFORE the line below: boot::bind
 
     // `watching` is recorded for the reason `tls` is: a zero there is a process
     // that will notice nothing, and it must be answerable from the boot log
@@ -280,17 +281,16 @@ async fn serve(
     // its deadline at boot and end the process a few seconds later on every boot,
     // having asked nothing to stop.
     let (ask_to_stop, stop_requested) = tokio::sync::oneshot::channel();
-    let serving = tokio::spawn(
-        server
-            .add_service(ProjectDbServiceServer::new(ProjectDb::new(pool)))
-            // ONE DRAIN PATH, TWO REASONS TO TAKE IT. `serve_with_shutdown` stops
-            // accepting and lets in-flight calls finish, so the rotation exit gets
-            // the same drain a signal does rather than a second mechanism beside
-            // it.
-            .serve_with_shutdown(addr, async {
-                let _ = stop_requested.await;
-            }),
-    );
+    let serve = server
+        .add_service(ProjectDbServiceServer::new(ProjectDb::new(pool)))
+        // ONE DRAIN PATH, TWO REASONS TO TAKE IT. `serve_with_incoming_shutdown`
+        // stops accepting and lets in-flight calls finish, so the rotation exit
+        // gets the same drain a signal does rather than a second mechanism beside
+        // it.
+        .serve_with_incoming_shutdown(incoming, async {
+            let _ = stop_requested.await;
+        });
+    let serving = tokio::spawn(serve);
 
     // WHAT ENDS THE SERVE, and nothing else does.
     //

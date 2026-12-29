@@ -422,8 +422,8 @@ pub use retention::{
 
 mod serve_tls;
 pub use serve_tls::{
-    listener_limits, listener_tls, server, ClientAuth, ServerLimits, ServerTls, LIMITS_CHART_KEY,
-    TLS_CHART_KEY,
+    bind, listener_limits, listener_tls, server, ClientAuth, ServerLimits, ServerTls,
+    LIMITS_CHART_KEY, TLS_CHART_KEY,
 };
 
 #[cfg(test)]

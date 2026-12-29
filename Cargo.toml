@@ -74,7 +74,10 @@ sqlx = { version = "0.9", default-features = false, features = [
   "mysql",
   "macros",
 ] }
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread"] }
+# `TcpListenerStream`: the listener is bound BEFORE the "project-db listening" line
+# (src/main.rs) and handed to the server. Already in the lock file by way of tonic.
+tokio-stream = { version = "0.1", features = ["net"] }
 # D9's differing-payload refusal compares a digest of the prior REQUEST, so the
 # digest has to be one a caller cannot collide. A non-cryptographic hash is
 # cheaper and its collision is the exact lie the rule exists to stop: two
@@ -115,10 +118,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 # needs a gRPC CLIENT to handshake with — which the shipped binary has no use
 # for, since this module only ever answers.
 tonic = { version = "0.14", default-features = false, features = ["channel"] }
-# `TcpListenerStream` is what lets a listener be BOUND before it is served:
-# picking a port and reopening it leaves a window in which something else can
-# take it.
-tokio-stream = { version = "0.1", features = ["net"] }
 # Certificates are MINTED PER RUN rather than checked in: a fixture key in the
 # repository is a secret in the repository, and it expires on a date nobody is
 # watching.
