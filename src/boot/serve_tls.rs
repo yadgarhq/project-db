@@ -83,3 +83,38 @@ fn refused(error: ServeTlsError) -> BootError {
         detail: chain(&error),
     }
 }
+
+/// Bind the gRPC listener, BEFORE `main` logs "project-db listening", so the
+/// line is true when a reader sees it: a client (or a test) that connects the
+/// moment it reads the line must not be refused (yaadgaar #1389, the race
+/// write#14 fixed). The server task only ACCEPTS on this listener, handed over
+/// as the stream `serve_with_incoming_shutdown` takes.
+///
+/// A plain `fn`, not an `async fn`: the bind never waits, and an `.await` in
+/// `main::serve` would push its cognitive complexity past the ceiling. The
+/// listener is bound by `std` and handed to tokio non-blocking, so it must be
+/// called from inside the runtime.
+///
+/// A bind failure (the address held by another process) refuses with the
+/// sentence the serving task's error carried before (yaadgaar #313): the
+/// address and the OS reason, which tonic's own `transport error` hides.
+///
+/// # Errors
+///
+/// The bind failed; the sentence names `LISTEN=<addr>` and the OS reason.
+pub fn bind(
+    addr: std::net::SocketAddr,
+) -> Result<tokio_stream::wrappers::TcpListenerStream, String> {
+    let bound = std::net::TcpListener::bind(addr).and_then(|listener| {
+        listener.set_nonblocking(true)?;
+        tokio::net::TcpListener::from_std(listener)
+    });
+    bound
+        .map(tokio_stream::wrappers::TcpListenerStream::new)
+        .map_err(|e| {
+            format!(
+                "the gRPC server on LISTEN={addr} stopped with an error: {}",
+                chain(&e)
+            )
+        })
+}
