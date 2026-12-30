@@ -10,7 +10,7 @@ description = "The project module's -db twin: the registry of projects, serving 
 # Pinned by RELEASE TAG, not by branch — a published tag never moves in this
 # organisation, so `v0.2.0` names exactly one commit for as long as it exists
 # (the same reasoning that pins images by digest (D61) and actions by SHA (D62)).
-yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.1" }
+yadgar-store = { git = "https://github.com/yadgarhq/store.git", tag = "v0.9.3" }
 # In tonic 0.14 prost codegen moved out to tonic-prost; there is no "prost"
 # feature on tonic itself.
 tonic = { version = "0.14", default-features = false, features = [
@@ -96,7 +96,7 @@ uuid = { version = "1", features = ["v7"] }
 # same `yadgar-store` tag as this crate and on `metrics` 0.25, the facade
 # `yadgar-telemetry` v0.3.0 installs the Prometheus recorder on (v0.1.2 and
 # earlier were on 0.24, whose counters reached no recorder; yaadgaar #1221).
-yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.4" }
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.6" }
 
 [features]
 # Test-only surface: one queue of engine errors an RPC transaction answers
@@ -132,7 +132,7 @@ serde_json = "1"
 # `yadgar-sweep`'s `Hooks` (hold a batch open, answer 1213 or 1205) and this
 # crate's own injection queue. Never in the shipped tree.
 yadgar-project-db = { path = ".", features = ["test-support"] }
-yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.4", features = ["test-support"] }
+yadgar-sweep = { git = "https://github.com/yadgarhq/sweep.git", tag = "v0.1.6", features = ["test-support"] }
 # A recorder to read the sweep's counters back. MUST resolve against
 # metrics 0.25, the facade `yadgar-sweep` and `yadgar-telemetry` share.
 metrics-util = { version = "0.21", default-features = false, features = ["debugging"] }

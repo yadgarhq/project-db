@@ -2,7 +2,7 @@
 //! not — and how an engine error becomes a status.
 
 use tonic::Status;
-use yadgar_store::sqlstate::DEADLOCK_RETRIES;
+use yadgar_store::sqlstate::{classify, Contention as StoreContention, DEADLOCK_RETRIES};
 
 use crate::pb::yadgar::common::v1::Scope;
 
@@ -162,7 +162,7 @@ pub fn internal(e: sqlx::Error) -> Status {
 /// A helper of its own to keep [`internal`] under the cognitive-complexity
 /// ceiling.
 fn contended(e: &sqlx::Error, db: &dyn sqlx::error::DatabaseError) -> Option<Status> {
-    match contention(db)? {
+    match contention(e, db)? {
         Contention::Deadlock => {
             tracing::warn!(error = %e, "project-db deadlock; the transaction runs again");
             Some(Status::aborted(DEADLOCK))
@@ -211,32 +211,25 @@ fn deadlocked(status: &Status) -> bool {
     status.code() == tonic::Code::Aborted && status.message() == DEADLOCK
 }
 
+/// Which lock contention an engine error is, if any.
+///
+/// The numbers (1213 deadlock, 1020 `ER_CHECKREAD` which counts as 1213, and
+/// 1205 lock wait timeout) are `yadgar_store::sqlstate::classify`'s. SQLSTATE
+/// 40001 on its own stays a deadlock here, for an error that carries the code
+/// and no MariaDB number.
+fn contention(e: &sqlx::Error, db: &dyn sqlx::error::DatabaseError) -> Option<Contention> {
+    match classify(e) {
+        Some(StoreContention::Deadlock) => Some(Contention::Deadlock),
+        Some(StoreContention::LockTimeout) => Some(Contention::LockWait),
+        Some(_) => None,
+        None if db.code().as_deref() == Some("40001") => Some(Contention::Deadlock),
+        None => None,
+    }
+}
+
 enum Contention {
     Deadlock,
     LockWait,
-}
-
-/// Which lock contention an engine error is, if any.
-///
-/// 1213 is ER_LOCK_DEADLOCK (SQLSTATE 40001) and 1205 ER_LOCK_WAIT_TIMEOUT,
-/// which reports HY000 and is only identifiable by its number. 1020 is
-/// ER_CHECKREAD (HY000), also identifiable only by number, and counts as 1213
-/// (yaadgaar #1443; the local map, not `yadgar_store::sqlstate::classify`:
-/// see the PR's Risk section, ADR-1804).
-fn contention(db: &dyn sqlx::error::DatabaseError) -> Option<Contention> {
-    let number = db
-        .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
-        .map(|e| e.number());
-    match number {
-        Some(1205) => Some(Contention::LockWait),
-        Some(1213) => Some(Contention::Deadlock),
-        // ER_CHECKREAD: a write to a row changed since this transaction's read
-        // view (`innodb_snapshot_isolation=ON`). HY000, so only the number says
-        // so. Under the 1213 policy: the whole transaction runs again.
-        Some(1020) => Some(Contention::Deadlock),
-        _ if db.code().as_deref() == Some("40001") => Some(Contention::Deadlock),
-        _ => None,
-    }
 }
 
 /// `?, ?, ?` for a list of `n` bound values.
