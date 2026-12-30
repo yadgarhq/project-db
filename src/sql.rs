@@ -133,6 +133,10 @@ pub const ESCAPE: &str = r"ESCAPE '\\'";
 ///   transaction again, up to [`DEADLOCK_RETRIES`] times (1 try + 3 retries =
 ///   4 attempts in all), and then answers `UNAVAILABLE`. `ABORTED` used to be
 ///   the answer itself, and no client retries `ABORTED` (ADR-1616 alternative (b), rejected).
+/// - **1020, `ER_CHECKREAD`** ("Record has changed since last read"), raised
+///   under `innodb_snapshot_isolation=ON` when a write meets a row another
+///   transaction committed after this one's read view. It is the same race as a
+///   deadlock, so it takes the same budget (yaadgaar #1443).
 /// - **1205, a lock wait timeout**, answers `UNAVAILABLE` at once, with no
 ///   retry: a long-held row lock surfaces at once.
 ///
@@ -215,7 +219,10 @@ enum Contention {
 /// Which lock contention an engine error is, if any.
 ///
 /// 1213 is ER_LOCK_DEADLOCK (SQLSTATE 40001) and 1205 ER_LOCK_WAIT_TIMEOUT,
-/// which reports HY000 and is only identifiable by its number.
+/// which reports HY000 and is only identifiable by its number. 1020 is
+/// ER_CHECKREAD (HY000), also identifiable only by number, and counts as 1213
+/// (yaadgaar #1443; the local map, not `yadgar_store::sqlstate::classify`:
+/// see the PR's Risk section, ADR-1804).
 fn contention(db: &dyn sqlx::error::DatabaseError) -> Option<Contention> {
     let number = db
         .try_downcast_ref::<sqlx::mysql::MySqlDatabaseError>()
@@ -223,6 +230,10 @@ fn contention(db: &dyn sqlx::error::DatabaseError) -> Option<Contention> {
     match number {
         Some(1205) => Some(Contention::LockWait),
         Some(1213) => Some(Contention::Deadlock),
+        // ER_CHECKREAD: a write to a row changed since this transaction's read
+        // view (`innodb_snapshot_isolation=ON`). HY000, so only the number says
+        // so. Under the 1213 policy: the whole transaction runs again.
+        Some(1020) => Some(Contention::Deadlock),
         _ if db.code().as_deref() == Some("40001") => Some(Contention::Deadlock),
         _ => None,
     }
