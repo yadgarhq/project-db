@@ -11,10 +11,10 @@
 //! 3. **The sentinel lock**, the first statement in the transaction (migration
 //!    5, `crate::schema::project_sync_lock`). Two syncs serialise on it, two
 //!    first syncs into an empty store included.
-//! 4. **The read.** Every org-class row, AFTER the lock. A plain `BEGIN` takes
-//!    no snapshot until the first consistent read, and the first statement is
-//!    the locking read above — so this read sees every sync that committed
-//!    before the lock was granted, whatever the session's isolation level.
+//! 4. **The read.** Every org-class row, AFTER the lock. The transaction runs at
+//!    READ COMMITTED, so each plain read sees what is committed now, every sync
+//!    that committed before the lock was granted included, and no read view can
+//!    go stale before the writes below (MariaDB 1020, yaadgaar #1443).
 //! 5. **The alias rule**, the one `register` applies: nothing lands at a path
 //!    that is a former path of something else.
 //! 6. **The mass-archive guard** (ADR-0939), decided before a single write.
@@ -105,7 +105,13 @@ impl ProjectDb {
         let declared = validate(&req)?;
 
         let mut conn = Pooled::acquire(&self.pool, deadline).await?;
-        let mut tx = conn.begin().await?;
+        // READ COMMITTED, as agent-prompt-db and block-db run their sync: each
+        // plain read below then sees the latest committed row, so the UPDATEs
+        // cannot meet a row newer than a read view (MariaDB 1020, ER_CHECKREAD,
+        // which `TouchProjects` can provoke by committing on an org row between
+        // the read and the UPDATE; yaadgaar #1443). The sentinel still serialises
+        // syncs.
+        let mut tx = conn.begin_read_committed().await?;
         self.injected(&mut tx).await?;
         let guards = Guards {
             allow_mass_archive: req.allow_mass_archive,
