@@ -642,13 +642,12 @@ fn a_usable_listen_address_parses_to_the_socket_addr_it_names() {
 // `LISTEN` prefix, name the `server.limits` chart block in every refusal, and
 // route the refusal through `BootError`.
 
-/// The four keys at the chart's shipped values (ADR-1006), as `server.limits`
+/// The five keys at the chart's shipped values (ADR-1006), as `server.limits`
 /// in `chart/values.yaml` renders them.
 ///
 /// `LISTEN_MAX_CONNECTION_AGE_SECS` is read by the library from v0.4.0 on
-/// (yadgarhq/lifecycle#78); older pins ignore it. It stays out of
-/// `LIMIT_CHART_KEYS`, whose absent-key loop needs a library that refuses it, and
-/// the pin-bump PR adds it there.
+/// (yadgarhq/lifecycle#78); this repository pins v0.5.3, so it is in
+/// `LIMIT_CHART_KEYS` with the other four.
 const LIMITS: [(&str, &str); 5] = [
     ("LISTEN_MAX_CONCURRENT_STREAMS", "256"),
     ("LISTEN_KEEPALIVE_INTERVAL_SECS", "30"),
@@ -658,7 +657,7 @@ const LIMITS: [(&str, &str); 5] = [
 ];
 
 /// Each variable and the chart value that renders it, which a refusal must name.
-const LIMIT_CHART_KEYS: [(&str, &str); 4] = [
+const LIMIT_CHART_KEYS: [(&str, &str); 5] = [
     (
         "LISTEN_MAX_CONCURRENT_STREAMS",
         "server.limits.maxConcurrentStreams",
@@ -674,6 +673,10 @@ const LIMIT_CHART_KEYS: [(&str, &str); 4] = [
     (
         "LISTEN_MAX_HEADER_LIST_BYTES",
         "server.limits.maxHeaderListBytes",
+    ),
+    (
+        "LISTEN_MAX_CONNECTION_AGE_SECS",
+        "server.limits.maxConnectionAgeSeconds",
     ),
 ];
 
