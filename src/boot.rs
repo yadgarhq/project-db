@@ -320,7 +320,7 @@ pub enum BootError {
     /// (`yadgar_lifecycle::serve_tls`, B-U5). `detail` is the crate's own
     /// sentence, which names the variable AND the chart key (ADR-0845,
     /// ADR-0854), or for an unusable identity the whole error chain flattened
-    /// once (ADR-0591). Nothing here downgrades to a cleartext listener.
+    /// once (ledger 590, 733). Nothing here downgrades to a cleartext listener.
     #[error("{detail}")]
     ListenerTls { detail: String },
 

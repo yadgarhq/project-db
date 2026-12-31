@@ -17,7 +17,7 @@
 use tonic::transport::Server;
 use yadgar_lifecycle::serve_tls::ServeTlsError;
 pub use yadgar_lifecycle::serve_tls::{ClientAuth, ServerLimits, ServerTls};
-// THE ONE ERROR-CHAIN FLATTENER FOR THE ESTATE (ADR-0591).
+// THE ONE ERROR-CHAIN FLATTENER FOR THE ESTATE (ledger 590, 733).
 use yadgar_telemetry::diagnose::chain;
 
 use super::{BootError, LISTEN};
@@ -75,7 +75,7 @@ pub fn server(tls: Option<&ServerTls>, limits: &ServerLimits) -> Result<Server, 
 }
 
 /// The crate's refusal as this binary's, flattened through [`chain`] for
-/// every variant (ADR-0591): tonic's own `Display` is the two words
+/// every variant (ledger 590, 733): tonic's own `Display` is the two words
 /// `transport error` with the reason a `source()` hop down, and the walker is
 /// the one place that knows how to reach it.
 fn refused(error: ServeTlsError) -> BootError {
