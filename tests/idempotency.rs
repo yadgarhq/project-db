@@ -107,6 +107,56 @@ async fn two_users_may_choose_the_same_key() {
     assert_eq!(w.list("").await.len(), 2);
 }
 
+/// **THE PROJECT HALF OF THE CLAIM'S KEY, ON THE PATHS THAT READ IT.** A claim
+/// is found by `(project_id, user_id, idem_key)`, and `World::registration`
+/// sends the path as `scope.project_id`. The test above varies the user; none
+/// varies the project, so the `project_id = ?` of `replay`'s SELECT and of
+/// `record`'s UPDATE could be dropped with every test still green (store#104
+/// found the same gap in `yadgar_store::idem`).
+///
+/// A literal "the same key under another project is a fresh write" test cannot
+/// close it. That call INSERTs under a different primary key, succeeds, and
+/// never reaches `replay`. So the OTHER project claims and records FIRST, then
+/// the project under test does, and then BOTH replay: each replay must return
+/// the answer its own project recorded.
+///
+/// **THE MUTATIONS THAT RED IT:** `replay`'s `project_id = ?` becomes
+/// `? IS NOT NULL` (the SELECT matches both rows, so one project is handed
+/// the other's answer or a refusal); `record`'s `project_id = ?` becomes
+/// `? IS NOT NULL` (the UPDATE overwrites both rows with the last answer, so
+/// the first project's replay returns the second's project).
+#[tokio::test]
+async fn replay_and_record_are_scoped_by_project() {
+    let w = world("project_db_idem_project_scoped").await;
+
+    // B first: its row is the "other" row that exists before A claims.
+    let in_b = w
+        .register_as(B, "Bravo", U1, Some(KEY))
+        .await
+        .expect("first under b");
+    let in_a = w
+        .register_as(A, "Alpha", U1, Some(KEY))
+        .await
+        .expect("the same user and key under another project is its own write");
+    assert_ne!(
+        in_a.meta.as_ref().map(|m| m.id.clone()),
+        in_b.meta.as_ref().map(|m| m.id.clone())
+    );
+
+    let replay_a = w
+        .register_as(A, "Alpha", U1, Some(KEY))
+        .await
+        .expect("replay under a");
+    let replay_b = w
+        .register_as(B, "Bravo", U1, Some(KEY))
+        .await
+        .expect("replay under b");
+
+    assert_eq!(replay_a, in_a, "a's replay returns what a recorded");
+    assert_eq!(replay_b, in_b, "b's replay returns what b recorded");
+    assert_eq!(w.list("").await.len(), 2);
+}
+
 /// An absent or empty key means the caller does not participate — which must not
 /// collapse every keyless write into one deduplicated slot.
 #[tokio::test]
