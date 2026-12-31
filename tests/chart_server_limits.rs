@@ -2,7 +2,7 @@
 //! library enforces, and each one is pinned by a literal.
 //!
 //! `yadgar_lifecycle::serve_tls::ServerLimits` has no default (ADR-0569,
-//! ADR-0705): this chart's `values.yaml` is the one place the four numbers are
+//! ADR-0705): this chart's `values.yaml` is the one place the five numbers are
 //! stated, and the binary refuses to boot on a value outside the library's range.
 //! `scripts/tests/test_server_limits.py` holds the render half (the schema and the
 //! keepalive render check). This file holds the half that needs the library: a
@@ -69,9 +69,6 @@ fn chart_limit(leaf: &str) -> u64 {
 /// (chart leaf, ADR-1006 default, literal minimum, literal maximum, library range).
 type Limit = (&'static str, u64, u64, u64, Option<RangeInclusive<u64>>);
 
-/// The library range is `None` for `maxConnectionAgeSeconds` until the lifecycle
-/// pin carries `ServerLimits::MAX_CONNECTION_AGE_SECS` (yadgarhq/lifecycle#78,
-/// v0.4.0); the literals still pin it, and the pin-bump PR replaces the `None`.
 fn limits() -> [Limit; 5] {
     [
         (
@@ -102,7 +99,13 @@ fn limits() -> [Limit; 5] {
             1_048_576,
             Some(ServerLimits::MAX_HEADER_LIST_BYTES),
         ),
-        ("maxConnectionAgeSeconds", 1_800, 1, 86_400, None),
+        (
+            "maxConnectionAgeSeconds",
+            1_800,
+            1,
+            86_400,
+            Some(ServerLimits::MAX_CONNECTION_AGE_SECS),
+        ),
     ]
 }
 
@@ -164,4 +167,27 @@ fn the_charts_keepalive_timeout_is_below_its_interval() {
         chart_limit("keepaliveTimeoutSeconds") < chart_limit("keepaliveIntervalSeconds"),
         "the library refuses a timeout that is not below the interval"
     );
+}
+
+/// `chart/templates/deployment.yaml` renders each variable from its own value, so
+/// a renamed or dropped env var cannot leave the binary refusing to boot while
+/// every other check here stays green.
+#[test]
+fn the_deployment_renders_each_variable_from_its_own_value() {
+    let deployment = read("chart/templates/deployment.yaml");
+    for (var, leaf) in [
+        ("LISTEN_MAX_CONCURRENT_STREAMS", "maxConcurrentStreams"),
+        ("LISTEN_KEEPALIVE_INTERVAL_SECS", "keepaliveIntervalSeconds"),
+        ("LISTEN_KEEPALIVE_TIMEOUT_SECS", "keepaliveTimeoutSeconds"),
+        ("LISTEN_MAX_HEADER_LIST_BYTES", "maxHeaderListBytes"),
+        ("LISTEN_MAX_CONNECTION_AGE_SECS", "maxConnectionAgeSeconds"),
+    ] {
+        let wanted = format!(
+            "- name: {var}\n              value: {{{{ .Values.server.limits.{leaf} | int64 | quote }}}}\n"
+        );
+        assert!(
+            deployment.contains(&wanted),
+            "chart/templates/deployment.yaml must render {var} from server.limits.{leaf}"
+        );
+    }
 }
