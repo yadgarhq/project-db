@@ -165,7 +165,7 @@ fn a_malformed_acquire_timeout_is_refused_naming_itself_the_value_and_the_chart_
     );
 }
 
-/// ADR-1006: the four server limits have no compiled-in default, so a full
+/// ADR-1006: the five server limits have no compiled-in default, so a full
 /// environment up to and including the listener's transport, MINUS one limit,
 /// refuses the boot naming the variable AND the chart value that renders it.
 /// The sentence is the operator's output, which only a spawned binary proves.
@@ -188,9 +188,6 @@ fn an_absent_server_limit_is_refused_naming_the_variable_and_the_chart_key() {
         ("RETENTION_CLAIM_DAYS", "30"),
         ("LISTEN_TLS_ENABLED", "0"),
         ("LISTEN_TLS_CLIENT_AUTH", "off"),
-        // Read by the library from v0.4.0 on (yadgarhq/lifecycle#78); older pins
-        // ignore it, so it sits in `base` and out of the absent-key loop below.
-        ("LISTEN_MAX_CONNECTION_AGE_SECS", "1800"),
     ];
     let limits = [
         (
@@ -212,6 +209,11 @@ fn an_absent_server_limit_is_refused_naming_the_variable_and_the_chart_key() {
             "LISTEN_MAX_HEADER_LIST_BYTES",
             "server.limits.maxHeaderListBytes",
             "16384",
+        ),
+        (
+            "LISTEN_MAX_CONNECTION_AGE_SECS",
+            "server.limits.maxConnectionAgeSeconds",
+            "1800",
         ),
     ];
     for (absent, chart_key, _) in limits {
