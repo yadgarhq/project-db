@@ -269,7 +269,7 @@ fn a_bad_claim_window_names_the_variable_and_the_chart_key() {
     }
 }
 
-/// yaadgaar #300 item 2 (ADR-0591): a listener certificate that cannot be read
+/// yaadgaar #300 item 2 (ledger 590, 733): a listener certificate that cannot be read
 /// refuses the boot naming the path AND the io reason, the reason exactly once.
 /// The cause chain below the top `Display` must reach the operator.
 #[test]
@@ -309,7 +309,7 @@ fn an_unreadable_listener_certificate_names_the_path_and_the_io_reason_once() {
     );
 }
 
-/// yaadgaar #300 item 2 (ADR-0591): the rotation schedule's refusal keeps its
+/// yaadgaar #300 item 2 (ledger 590, 733): the rotation schedule's refusal keeps its
 /// cause out of `Display` (it is the `source`), so the binary must walk the
 /// chain. A poll interval of `60s` is refused naming the knob AND the parse
 /// reason, which prints exactly once.
