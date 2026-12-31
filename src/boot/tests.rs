@@ -638,7 +638,7 @@ fn a_usable_listen_address_parses_to_the_socket_addr_it_names() {
 // ── ADR-1006: THE LISTENER'S SERVER LIMITS ───────────────────────────────────
 //
 // `yadgar_lifecycle::serve_tls::ServerLimits` has NO default (ADR-0569), so the
-// four keys are required and this module's only job is to read them under the
+// five keys are required and this module's only job is to read them under the
 // `LISTEN` prefix, name the `server.limits` chart block in every refusal, and
 // route the refusal through `BootError`.
 
