@@ -83,6 +83,18 @@ async fn main() -> std::process::ExitCode {
     }
 }
 
+/// The rotation schedule, refused with its cause chain (ADR-0591).
+///
+/// `chain`, not `to_string`: `ScheduleError` keeps its cause as the `source`
+/// and out of `Display` (lifecycle ledger 737), so a bare `to_string` drops the
+/// parse or io reason. The other `to_string` sites in `run` take errors whose
+/// `Display` already carries their `source`; `chain` there would print it twice.
+fn schedule_of(config: &rotate::Configuration) -> Result<rotate::Schedule, String> {
+    config
+        .schedule()
+        .map_err(|e| yadgar_telemetry::diagnose::chain(&e))
+}
+
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
     tracing_subscriber::fmt()
         .json()
@@ -179,7 +191,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     //
     // PARSED AT BOOT rather than at the first poll, so a mistyped interval fails
     // the boot instead of becoming a hot loop nobody would see.
-    let schedule = rotation_config.schedule().map_err(|e| e.to_string())?;
+    let schedule = schedule_of(&rotation_config)?;
 
     // 1. PROBE, on a connection of its own and before the pool exists. Refusing
     //    here is the whole point of D7. Its own CONNECTION, never its own
