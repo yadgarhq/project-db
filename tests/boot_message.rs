@@ -12,6 +12,8 @@
 
 use std::process::Command;
 
+mod support;
+
 /// Run the real binary with exactly `vars` in its environment, and return what
 /// it printed to stderr. It must exit non-zero: these are all refusals.
 fn refusal(vars: &[(&str, &str)]) -> String {
@@ -265,4 +267,95 @@ fn a_bad_claim_window_names_the_variable_and_the_chart_key() {
         assert!(stderr.contains("RETENTION_CLAIM_DAYS"), "{bad:?}: {stderr}");
         assert!(stderr.contains("retention.claimDays"), "{bad:?}: {stderr}");
     }
+}
+
+/// yaadgaar #300 item 2 (ADR-0591): a listener certificate that cannot be read
+/// refuses the boot naming the path AND the io reason, the reason exactly once.
+/// The cause chain below the top `Display` must reach the operator.
+#[test]
+fn an_unreadable_listener_certificate_names_the_path_and_the_io_reason_once() {
+    let missing = "/nonexistent-300/tls.crt";
+    let vars = [
+        ("DB_HOST", "engine.example.invalid"),
+        ("DB_PORT", "13306"),
+        ("DB_NAME", "project_fixture"),
+        ("DB_USER", "project_fixture_user"),
+        ("DB_MAX_CONNECTIONS", "4"),
+        ("REPLICAS", "3"),
+        ("DB_ENGINE_MAX_CONNECTIONS", "200"),
+        ("DB_ENGINE_OPERATOR_RESERVE", "5"),
+        ("DB_ACQUIRE_TIMEOUT_SECONDS", "25"),
+        ("DB_IDLE_TIMEOUT_SECONDS", "600"),
+        ("DB_MAX_LIFETIME_SECONDS", "1800"),
+        ("DB_SSL_MODE", "verify-identity"),
+        ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_CLAIM_DAYS", "30"),
+        ("LISTEN_TLS_ENABLED", "1"),
+        ("LISTEN_TLS_CLIENT_AUTH", "off"),
+        ("LISTEN_TLS_CERT_FILE", missing),
+        ("LISTEN_TLS_KEY_FILE", "/nonexistent-300/tls.key"),
+        ("LISTEN_MAX_CONCURRENT_STREAMS", "256"),
+        ("LISTEN_KEEPALIVE_INTERVAL_SECS", "30"),
+        ("LISTEN_KEEPALIVE_TIMEOUT_SECS", "10"),
+        ("LISTEN_MAX_HEADER_LIST_BYTES", "16384"),
+        ("LISTEN_MAX_CONNECTION_AGE_SECS", "1800"),
+    ];
+    let stderr = refusal(&vars);
+    assert!(stderr.contains(missing), "the path is not named: {stderr}");
+    assert_eq!(
+        stderr.matches("No such file or directory").count(),
+        1,
+        "the io reason must print exactly once: {stderr}"
+    );
+}
+
+/// yaadgaar #300 item 2 (ADR-0591): the rotation schedule's refusal keeps its
+/// cause out of `Display` (it is the `source`), so the binary must walk the
+/// chain. A poll interval of `60s` is refused naming the knob AND the parse
+/// reason, which prints exactly once.
+#[test]
+fn an_unparsable_rotation_interval_prints_its_parse_reason_once() {
+    let dir = std::env::temp_dir().join(format!("project-db-300-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let password = dir.join("db-password");
+    std::fs::write(&password, "not-a-real-password").unwrap();
+    let password = password.to_str().unwrap().to_owned();
+    let vars = [
+        ("DB_HOST", "engine.example.invalid"),
+        ("DB_PORT", "13306"),
+        ("DB_NAME", "project_fixture"),
+        ("DB_USER", "project_fixture_user"),
+        ("DB_MAX_CONNECTIONS", "4"),
+        ("REPLICAS", "3"),
+        ("DB_ENGINE_MAX_CONNECTIONS", "200"),
+        ("DB_ENGINE_OPERATOR_RESERVE", "5"),
+        ("DB_ACQUIRE_TIMEOUT_SECONDS", "25"),
+        ("DB_IDLE_TIMEOUT_SECONDS", "600"),
+        ("DB_MAX_LIFETIME_SECONDS", "1800"),
+        ("DB_SSL_MODE", "verify-identity"),
+        ("DB_MIGRATION_LOCK_TIMEOUT_SECONDS", "60"),
+        ("RETENTION_CLAIM_DAYS", "30"),
+        ("LISTEN_TLS_ENABLED", "0"),
+        ("LISTEN_TLS_CLIENT_AUTH", "off"),
+        ("LISTEN_MAX_CONCURRENT_STREAMS", "256"),
+        ("LISTEN_KEEPALIVE_INTERVAL_SECS", "30"),
+        ("LISTEN_KEEPALIVE_TIMEOUT_SECS", "10"),
+        ("LISTEN_MAX_HEADER_LIST_BYTES", "16384"),
+        ("LISTEN_MAX_CONNECTION_AGE_SECS", "1800"),
+        ("DB_PASSWORD_FILE", password.as_str()),
+    ];
+    let stderr = support::refusal_with_document(
+        &vars,
+        "tlsRotation:\n  pollSeconds: 60s\n  splayMaxSeconds: 300\n",
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(
+        stderr.contains("pollSeconds"),
+        "the knob is not named: {stderr}"
+    );
+    assert_eq!(
+        stderr.matches("invalid digit found in string").count(),
+        1,
+        "the parse reason must print exactly once: {stderr}"
+    );
 }

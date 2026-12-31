@@ -1502,6 +1502,35 @@ fn fresh_root() -> PathBuf {
     root
 }
 
+/// Run the binary to its refusal inside the same mount namespace [`Booted`]
+/// uses, with `document` as the shared configuration document, and return its
+/// stderr. For a refusal that is reached AFTER the mounted document is read
+/// (yaadgaar #300): the binary must exit non-zero.
+pub fn refusal_with_document(vars: &[(&str, &str)], document: &str) -> String {
+    let root = fresh_root();
+    std::fs::write(root.join("shared").join("shared.yaml"), document)
+        .expect("the document must be written");
+    let path = std::env::var_os("PATH").expect("the test runner must have a PATH");
+    let out = Command::new("unshare")
+        .args(["-rm", "sh", "-c", SCRIPT, "sh"])
+        .arg(&root)
+        .arg(BIN)
+        .env_clear()
+        .env("PATH", path)
+        .envs(vars.iter().copied())
+        .stdin(Stdio::null())
+        .output()
+        .unwrap_or_else(|e| panic!("`unshare` could not be started: {e}"));
+    remove_root(&root);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(
+        !out.status.success(),
+        "a refused boot must exit non-zero: {:?}: {stderr}",
+        out.status
+    );
+    stderr
+}
+
 /// Best effort. Overlayfs leaves `work/work` with mode 0, so it is opened up
 /// before the tree is removed.
 fn remove_root(root: &Path) {
