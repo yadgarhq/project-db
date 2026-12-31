@@ -94,7 +94,8 @@ fn all() -> Vec<Migration> {
 /// **WHAT THAT LICENCE DOES NOT SAY IS THAT NO DATABASE EXISTS.** It says no
 /// database holds rows anybody wants. This module IS deployed — measured
 /// 2026-09-12: newest tag `v0.1.18`, the `yadgar-deployable` topic, and
-/// `argocd/versions/project-db.yaml` pinning image `0.1.14` by digest. So a
+/// `argocd/versions/project-db.yaml` pinning image `0.1.14` by digest (the file was
+/// deleted under ADR-0848; the pin now lives in the parent chart). So a
 /// `project` table that already applied version 1 sits at ledger version 4 with
 /// nothing pending, never receives these columns, and answers every
 /// `RegisterProject` with `Unknown column 'source_repo'`. The recovery is
@@ -344,7 +345,8 @@ fn project_write_idempotency() -> Migration {
 /// module has no tag, no `yadgar-deployable` topic and no `argocd/versions`
 /// entry, so there is no populated column anywhere to rebuild." The newest tag is
 /// `v0.1.18`, the repository carries the `yadgar-deployable` topic, and
-/// `argocd/versions/project-db.yaml` pins image `0.1.14` by digest. A populated
+/// `argocd/versions/project-db.yaml` pinned image `0.1.14` by digest (the file was
+/// deleted under ADR-0848; the pin now lives in the parent chart). A populated
 /// column may well exist. Kept rather than deleted because
 /// `create_project`'s own header cites it, and a claim that quietly stops being
 /// true is worse read as still holding than read as retracted.
