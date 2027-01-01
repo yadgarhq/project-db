@@ -81,7 +81,7 @@ fn limits() -> [Limit; 5] {
         (
             "keepaliveIntervalSeconds",
             30,
-            1,
+            2,
             3_600,
             Some(ServerLimits::KEEPALIVE_INTERVAL_SECS),
         ),

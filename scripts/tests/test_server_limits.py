@@ -26,7 +26,7 @@ CI_VALUES = CHART / "ci" / "values.yaml"
 # `ServerLimits::*` in yadgar-lifecycle; `tests/chart_server_limits.rs` asserts them.
 LIMITS: tuple[tuple[str, str, int, int, int], ...] = (
     ("maxConcurrentStreams", "LISTEN_MAX_CONCURRENT_STREAMS", 256, 1, 10_000),
-    ("keepaliveIntervalSeconds", "LISTEN_KEEPALIVE_INTERVAL_SECS", 30, 1, 3_600),
+    ("keepaliveIntervalSeconds", "LISTEN_KEEPALIVE_INTERVAL_SECS", 30, 2, 3_600),
     ("keepaliveTimeoutSeconds", "LISTEN_KEEPALIVE_TIMEOUT_SECS", 10, 1, 600),
     ("maxHeaderListBytes", "LISTEN_MAX_HEADER_LIST_BYTES", 16_384, 1_024, 1_048_576),
     ("maxConnectionAgeSeconds", "LISTEN_MAX_CONNECTION_AGE_SECS", 1_800, 1, 86_400),
