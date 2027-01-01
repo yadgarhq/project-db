@@ -212,8 +212,9 @@ spec:
             # mounts the Secret whole, with no `items:`, so each KEY inside
             # `database.passwordSecret` becomes a file of that name. This value
             # names the key `password`, which is what `yadgarhq/deploy`'s
-            # `infra/databases/project-db.yaml` asks the operator to generate
-            # (`passwordSecretKeyRef: {name: project-db-password, key: password}`);
+            # `infra/databases/project-db.yaml` asked the operator to generate
+            # (`passwordSecretKeyRef: {name: project-db-password, key: password}`;
+            # `templates/mariadb.yaml` now renders that reference);
             # a Secret storing the credential under any other key needs this path
             # changed to match it.
             - name: DB_PASSWORD_FILE
