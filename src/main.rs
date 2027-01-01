@@ -147,9 +147,10 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // Secret the operator issued (D58), read through the seam so this module has
     // no idea which deployment target it is on.
     //
-    // THE PATH IS HOISTED INTO A VARIABLE because two things need it: the read
-    // below, and the rotation watch set. `Secret` deliberately holds the VALUE
-    // and not where it came from.
+    // THE SOURCE IS HOISTED INTO A VARIABLE because two things need it: the read
+    // below, and the rotation watch set, which takes the files the store reports
+    // reading (`CredentialSource::watched_files`, yaadgaar 274). `Secret`
+    // deliberately holds the VALUE and not where it came from.
     //
     // NO COMPILED-IN PATH BEHIND IT ANY MORE (ADR-0569). `chart/templates/
     // deployment.yaml` renders `DB_PASSWORD_FILE`, and the directory half of that
@@ -157,7 +158,8 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // in one file, rather than a third copy sitting here where no operator reading
     // the chart would find it.
     let db_password_file: PathBuf = env_required("DB_PASSWORD_FILE")?.into();
-    let secret: Secret = CredentialSource::SecretFile(db_password_file.clone()).resolve()?;
+    let credential = CredentialSource::SecretFile(db_password_file);
+    let secret: Secret = credential.resolve()?;
 
     // THE ROTATION SCHEDULE, FROM THE MOUNTED DOCUMENT AND FROM NOWHERE ELSE
     // (ADR-0569). `yadgarhq/config` renders it into the `shared` ConfigMap,
@@ -177,12 +179,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // entry point is reachable from a test, so a member deleted from a list built
     // HERE would compile, pass everything, and ship a process blind to that file.
     // The list lives in `rotate::watch_set`.
-    let tls_inputs = rotate::watch_set(
-        tls.as_ref(),
-        &db_password_file,
-        config.ssl_ca.as_deref(),
-        &rotation_config,
-    );
+    let tls_inputs = rotate::watch_set(tls.as_ref(), &credential, &config, &rotation_config);
 
     // How often those files are re-hashed, and how long THIS pod waits before
     // acting on a change. The splay is what stops both replicas exiting inside
