@@ -39,5 +39,5 @@ mod rename;
 mod sync;
 mod touch;
 
-pub(crate) use owned::ambiguous;
+pub(crate) use owned::{ambiguous, not_in_scope};
 pub(crate) use sync::recorded_scope;

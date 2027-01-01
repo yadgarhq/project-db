@@ -433,7 +433,7 @@ async fn ancestor_rows(
 fn deepest<'a>(found: &'a [Walked], candidate: &str) -> Result<&'a Walked, Status> {
     let rank = |w: &Walked| (w.matched.len(), -w.via_alias);
     let best = found.iter().max_by_key(|w| rank(w)).ok_or_else(|| {
-        Status::not_found(format!(
+        crate::write::not_in_scope(format!(
             "no registered project matches {candidate:?} or any ancestor of it for you. Nothing \
              is ever auto-created here: registration is an administrative act, through GitOps \
              or the CLI, and never an agent operation (D52). Register the path, or a parent of \

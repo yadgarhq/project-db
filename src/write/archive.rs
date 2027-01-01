@@ -163,7 +163,7 @@ async fn flipped(
 ) -> Result<Meta, Status> {
     let row = owned::target(tx, flip.path, user).await?;
     if !row.owned {
-        return Err(Status::failed_precondition(SEEDER_ONLY));
+        return Err(owned::not_modifiable(SEEDER_ONLY));
     }
     if row.status == flip.to as i8 {
         return Ok(row.meta(row.version, &row.updated_by));

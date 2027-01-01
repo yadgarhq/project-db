@@ -15,6 +15,8 @@ use crate::pb::yadgar::common::v1::{Meta, Scope};
 use crate::pb::yadgar::project::v1::ProjectStatus;
 use crate::service::REGISTER_CALLER;
 use crate::sql::{internal, scope_of};
+use yadgar_telemetry::grpc::store_refusal::refuse;
+use yadgar_telemetry::pb::yadgar::common::v1::StoreRefusalReason;
 
 /// Admit `project`'s leaf and refuse every other caller, or no caller at all
 /// (ADR-1007, the gate `SyncProjects` has had since ADR-0936).
@@ -200,7 +202,7 @@ pub(super) async fn target(
     .await
     .map_err(internal)?;
     match rows.as_slice() {
-        [] => Err(Status::not_found(format!(
+        [] => Err(not_in_scope(format!(
             "no project named {name:?} is registered for you"
         ))),
         [row] => {
@@ -228,11 +230,39 @@ pub(crate) fn ambiguous(name: &str) -> Status {
     ))
 }
 
-/// The refusal when `expect_version` does not match the row (D8).
+/// NOT_FOUND for a row outside the caller's scope, with the internal store
+/// reason NOT_FOUND_IN_SCOPE (yaadgaar 154). `project` reads the reason for its
+/// log and counter only; the code and the words are the caller's answer.
+pub(crate) fn not_in_scope(message: String) -> Status {
+    refuse(
+        tonic::Code::NotFound,
+        StoreRefusalReason::NotFoundInScope,
+        message,
+    )
+}
+
+/// FAILED_PRECONDITION for a row the caller can see and may not change this
+/// way (an organisation row, an archived row), with the internal store reason
+/// NOT_MODIFIABLE (yaadgaar 154).
+pub(super) fn not_modifiable(message: impl Into<String>) -> Status {
+    refuse(
+        tonic::Code::FailedPrecondition,
+        StoreRefusalReason::NotModifiable,
+        message,
+    )
+}
+
+/// The refusal when `expect_version` does not match the row (D8), with the
+/// internal store reason VERSION_MOVED (yaadgaar 154).
 pub(super) fn stale(rpc: &str, name: &str, expected: u64, stored: u64) -> Status {
-    Status::failed_precondition(format!(
+    let message = format!(
         "{rpc}: {name:?} is at version {stored}, not {expected}. Read it again and retry (D8)"
-    ))
+    );
+    refuse(
+        tonic::Code::FailedPrecondition,
+        StoreRefusalReason::VersionMoved,
+        message,
+    )
 }
 
 impl Target {
