@@ -12,7 +12,7 @@ mod support;
 use sha2::{Digest, Sha256};
 use yadgar_project_db::schema;
 
-const FROZEN: [(u64, &str, &str); 9] = [
+const FROZEN: [(u64, &str, &str); 10] = [
     (
         1,
         "create_project",
@@ -63,6 +63,13 @@ const FROZEN: [(u64, &str, &str); 9] = [
         "project_write_created_index",
         "3ca2f5aa6092fad5b9c8fc46d8293b3116d908a6af8d98a8020acdacd5738e1e",
     ),
+    // yaadgaar #1490 (ADR-1808): ids and claim keys move to
+    // utf8mb4_nopad_bin. argocd E4 holds it (MODIFY, multi-statement).
+    (
+        10,
+        "exact_ids_and_claim_keys",
+        "066c3156f33cbacff20427dd87115c6bb4f287846084075eafd8f467c0e0115f",
+    ),
 ];
 
 fn hex(sql: &str) -> String {
@@ -91,16 +98,25 @@ fn red_08_every_earlier_migration_is_unchanged() {
 }
 
 #[test]
-fn migration_9_is_the_claim_index_and_is_the_last() {
+fn migration_9_is_the_claim_index() {
     let set = schema::migrations().expect("set");
-    assert_eq!(set.versions(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9]);
     let all: Vec<_> = set.pending_after(8).collect();
-    assert_eq!(all.len(), 1);
+    assert_eq!(all[0].version, 9);
     assert_eq!(all[0].name, "project_write_created_index");
     assert_eq!(
         all[0].sql,
         "CREATE INDEX IF NOT EXISTS ix_project_write_created ON project_write (created_at)"
     );
+}
+
+/// A new migration is added to [`FROZEN`] deliberately, with its digest, in
+/// the PR that adds it. Forgetting to is the failure this assertion names.
+#[test]
+fn migration_10_is_the_last() {
+    let set = schema::migrations().expect("set");
+    assert_eq!(set.versions(), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+    let expected: Vec<u64> = FROZEN.iter().map(|(v, _, _)| *v).collect();
+    assert_eq!(set.versions(), expected);
 }
 
 /// Given a fresh database, migration 9 leaves `ix_project_write_created` on

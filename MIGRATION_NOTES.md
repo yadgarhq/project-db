@@ -3,6 +3,63 @@
 Commands for a human to run, and orderings a human must decide. Nothing here is
 applied automatically.
 
+## Migration 10: ids and claim keys move to `utf8mb4_nopad_bin` (yaadgaar #1490)
+
+**The argocd gate holds this release.** E4 (ADR-1099) admits no `ALTER TABLE
+... MODIFY` and no multi-statement migration. Max pins it by hand, with a
+NEEDS-HUMAN ack. Nothing in this pull request touches argocd.
+
+**What it does.** Migration 10 (`exact_ids_and_claim_keys`,
+`src/schema/exact_ids.rs`) moves every id and key column to
+`CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin` (ADR-1808). It drops the
+grant foreign key `fk_project_grant_project`, modifies the columns, then adds
+the key again. MariaDB refuses a collation change on a foreign-key column
+(error 1833), so the drop is necessary.
+
+**Release gate. Run this on the live store before the hand pin. It must
+return 0.** It counts grants that match their project only by case or by a
+trailing space. Each one makes the foreign key's re-add fail with error 1452,
+and boot refuses.
+
+```
+SELECT COUNT(*)
+  FROM project_grant g
+  LEFT JOIN project p ON BINARY p.id = BINARY g.project_id
+ WHERE p.id IS NULL;
+```
+
+No writer stores such a grant: `SyncProjects` writes the id it read from the
+row. A non-zero count means a hand-written row. Set each one's `project_id` to
+its project's exact id, or delete it, then run the query again.
+
+**Also check these. They do not stop the boot.** Each counts rows that the
+new collation stops matching. Expected: 0.
+
+```
+-- aliases whose project_id names their project only by case or space
+SELECT COUNT(*) FROM project_alias a
+  LEFT JOIN project p ON BINARY p.id = BINARY a.project_id
+ WHERE p.id IS NULL;
+-- project ids that are not the lower-case URN the service mints
+SELECT COUNT(*) FROM project WHERE id NOT LIKE BINARY 'yadgar:project:%';
+```
+
+**After a refused boot.** The ledger stays at 9. The columns may already be
+moved, and the foreign key is dropped. Boot refuses, so no grant is written
+without the key. Correct the rows the gate query finds, then restart the pods.
+Migration 10 runs again (every statement is safe to re-run) and logs
+"schema at migration 10".
+
+**Cost.** Each `ALTER` copies its table under a metadata lock. Measured on
+`mariadb:11.8.9` (the CI image), in a container with 2 CPUs and 2 GiB, with
+100,000 rows in each table: `project` 0.55 s, `project_alias` 0.33 s,
+`project_write` 0.52 s, `project_grant` 0.16 s, the key re-add 0.26 s. Total
+about 1.8 s. Writes to these tables wait for that time.
+
+**No undo.** `yadgar-store` refuses to boot an older image against a store at
+10, and there is no down migration. To go back, restore the database from a
+backup taken before the pin.
+
 ## `actionlint` missing from `$PATH` (ledger 653)
 
 **Nothing to run against the cluster from here.** This is a developer-machine

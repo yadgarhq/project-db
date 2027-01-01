@@ -49,16 +49,18 @@ async fn a_fresh_store_has_owned_name_uniqueness_and_the_new_checks() {
         alias.contains("PRIMARY KEY (`owner_key`,`alias_path`)"),
         "{alias}"
     );
-    // ADR-1758: an owner key compares byte-exactly, in both tables.
+    // ADR-1758: an owner key compares byte-exactly, in both tables. A fresh
+    // store is at head, where migration 10 (ADR-1808) moved both from
+    // `utf8mb4_bin` to `utf8mb4_nopad_bin`.
     assert!(
         ddl.contains(
-            "`owner_key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin GENERATED ALWAYS"
+            "`owner_key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin GENERATED ALWAYS"
         ),
         "{ddl}"
     );
     assert!(
         alias.contains(
-            "`owner_key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL,"
+            "`owner_key` varchar(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_nopad_bin NOT NULL,"
         ),
         "no DEFAULT: an alias insert naming no owner is refused, never put in the org partition: \
          {alias}"
