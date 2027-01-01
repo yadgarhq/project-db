@@ -154,7 +154,7 @@
             },
             "keepaliveIntervalSeconds": {
               "type": "integer",
-              "minimum": 1,
+              "minimum": 2,
               "maximum": 3600,
               "description": "Seconds between keepalive PINGs on an idle connection. Rendered as LISTEN_KEEPALIVE_INTERVAL_SECS (ADR-1006). Range is ServerLimits::KEEPALIVE_INTERVAL_SECS."
             },
