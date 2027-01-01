@@ -87,7 +87,7 @@ async fn moved(
 ) -> Result<RenameProjectResponse, Status> {
     let row = owned::target(tx, &req.from_path, user).await?;
     if !row.owned {
-        return Err(Status::failed_precondition(format!(
+        return Err(owned::not_modifiable(format!(
             "RenameProject: {:?} is an organisation project. Its name is declared in the GitOps \
              repository and written only by the seeder through SyncProjects (ADR-0934, \
              ADR-0936)",
@@ -95,7 +95,7 @@ async fn moved(
         )));
     }
     if row.status != ProjectStatus::Active as i8 {
-        return Err(Status::failed_precondition(format!(
+        return Err(owned::not_modifiable(format!(
             "RenameProject: {:?} is archived; unarchive it first (ADR-1785)",
             req.from_path
         )));
