@@ -11,6 +11,7 @@
 
 use yadgar_store::migrate::{Migration, MigrationError, MigrationSet};
 mod claim_index;
+mod exact_ids;
 mod grants;
 mod owned_names;
 
@@ -30,6 +31,7 @@ fn all() -> Vec<Migration> {
         grants::migration(),
         owned_names::migration(),
         claim_index::migration(),
+        exact_ids::migration(),
     ]
 }
 
