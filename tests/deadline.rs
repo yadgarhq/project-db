@@ -29,6 +29,10 @@ use support::*;
 /// What the caller has left when its request arrives.
 const BUDGET: Duration = Duration::from_millis(300);
 
+/// How many times the `BEGIN` test retries its setup when `BEGIN` answers inside
+/// its first poll.
+const CUT_OFF_ATTEMPTS: usize = 50;
+
 /// The pool's own acquire ceiling, far above [`BUDGET`].
 const CEILING: Duration = Duration::from_secs(10);
 
@@ -226,19 +230,39 @@ async fn a_begin_dropped_in_flight_hands_the_next_borrower_a_clean_connection() 
             .expect("session default")
     };
 
-    {
+    // THE FIRST POLL DECIDES WHETHER THIS RUN PROVES ANYTHING. On a fast runner
+    // the reply to `BEGIN` can already be readable when the first poll reads
+    // for it, and `BEGIN` then completes inside the poll: nothing is cut off
+    // mid-flight (yaadgaar #1541). That run is not the case under test, so it
+    // is undone (the transaction it opened is rolled back) and the setup is
+    // tried again, up to `CUT_OFF_ATTEMPTS` times. Only a first poll that
+    // returned `Pending` goes on to the assertions below, and they are the
+    // same ones as before.
+    let mut cut_off = false;
+    for _ in 0..CUT_OFF_ATTEMPTS {
         let mut pooled = Pooled::acquire(&pool, Deadline::none())
             .await
             .expect("acquire");
-        {
-            let mut begin = pin!(pooled.begin());
-            let mut cx = Context::from_waker(Waker::noop());
-            assert!(
-                matches!(begin.as_mut().poll(&mut cx), Poll::Pending),
-                "BEGIN answered inside one poll, so this run cannot cut it off mid-flight"
-            );
-        } // the handler is dropped here, as tonic drops it at the deadline
-    } // and the connection with it
+        let mut begin = pin!(pooled.begin());
+        let mut cx = Context::from_waker(Waker::noop());
+        match begin.as_mut().poll(&mut cx) {
+            // The handler is dropped here, as tonic drops it at the deadline,
+            // and the connection with it.
+            Poll::Pending => cut_off = true,
+            Poll::Ready(answered) => {
+                let tx = answered.expect("a BEGIN that answers at once answers Ok");
+                tx.rollback().await.expect("rollback");
+            }
+        }
+        if cut_off {
+            break;
+        }
+    }
+    assert!(
+        cut_off,
+        "BEGIN answered inside its first poll on each of {CUT_OFF_ATTEMPTS} attempts, so no run \
+         could cut it off mid-flight"
+    );
 
     // THE ONLY CONNECTION, so this is the one the cancelled BEGIN used. The
     // pool returns it on a spawned task; the acquire waits for that.
